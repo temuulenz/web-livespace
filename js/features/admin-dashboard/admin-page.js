@@ -3,7 +3,8 @@
 import { Component, html, raw, readForm, dateTime } from '../../../framework/index.js';
 import { I } from '../../icons.js';
 import { Snd } from '../../audio.js';
-import { LayoutEditor } from './layout-editor.js';
+// PlanEditor: the LayoutEditor with a plan bar (several floor plans per café); same interface.
+import { PlanEditor } from './plan-tabs.js';
 import { mountLocationPicker } from './location-picker.js';
 import { SETUP_STATUSES, statusLabel, VIS_STATUSES } from '../../live/levels.js';
 import { platform } from '../../services/platform.js';
@@ -174,7 +175,7 @@ export class AdminPage extends Component {
     if (key === this.editorKey && (!key || root.firstChild)) return;
     this.editor?.destroy(); this.editor = null; this.editorKey = key;
     if (!key) return;
-    this.editor = new LayoutEditor(root, { layout: cafe.visualization.layout, cafe: { id: cafe.id, name: cafe.name } });
+    this.editor = new PlanEditor(root, { layout: cafe.visualization.layout, cafe: { id: cafe.id, name: cafe.name } });
   }
   async saveDevice(form) {
     const v = readForm(form);

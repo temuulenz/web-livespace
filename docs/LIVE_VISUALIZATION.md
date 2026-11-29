@@ -26,6 +26,47 @@ Calibrated `estimatedDbSpl` is shown separately as dB SPL. Uncalibrated dBFS is 
 
 The original design stylesheets are untouched. Additions are in `styles/livespace.css`, with reduced-motion support, accessible labels, text categories, and responsive SVG sizing. Native modules are copied by the existing Cloudflare asset script; no build dependency or framework rewrite is added.
 
+## Several floor plans per café
+
+A café can have several separate floor plans, for example «1-р давхар · Hall A», «1-р давхар · Hall B» and «2-р давхар · Upstairs». They are stored in the existing `cafes.visualization.layout` field. No migration was added, and stored data is never rewritten.
+
+```js
+// one plan — every café today; still valid and saved exactly as before
+{ preset, overrides, look?, items? }
+
+// several plans
+{ version: 2,
+  plans: [
+    { id: 'hall-a',   name: 'Hall A',   floor: 1, order: 0, layout: { preset, overrides, look, items } },
+    { id: 'hall-b',   name: 'Hall B',   floor: 1, order: 1, layout: { … } },
+    { id: 'upstairs', name: 'Upstairs', floor: 2, order: 2, layout: { … } }
+  ] }
+```
+
+- Each plan's `layout` is the one-plan format, so `FloorPlan` draws it unchanged.
+- Limits:
+  - 1–6 plans.
+  - `id` matches `[a-z0-9-]{1,24}` and is unique.
+  - `name` is 1–40 characters.
+  - `floor` is an integer from −1 to 9.
+  - The whole layout is at most 256 KB.
+  - The existing request body limit (64 KB on Node and the Worker) is lower and applies first.
+- Plans are shown sorted by floor, then order. Labels are «1-р давхар · Hall A»; floor 0 is «Газрын давхар» and −1 is «Хонгил».
+- A layout outside the limits is rejected as a whole; no plan is guessed. `sanitizeLayout` returns `null`. A `ready` save is then refused with 400, as for any unusable layout.
+- `js/simulation/layout-sanitize.js` holds the rules and is shared by Node, the Worker and the admin editor.
+
+**One plan stays as it is.** A café with one plan is saved in the old format, without `version: 2`. Its public page, owner dashboard and simulation are unchanged: there are no tabs, and the same `FloorPlan` call is made. Before/after screenshots of three existing cafés, including Sunny Day, are pixel-identical. Pages that do not show plan tabs draw the first plan of a multi-plan layout (`resolveLayout`).
+
+**Tabs.** With two or more plans, the public café page and the owner dashboard show tabs above the plan (`js/features/cafe/plan-tabs.js`).
+
+- Arrow keys, Home and End move between tabs.
+- On a phone (390 px) the tab row scrolls sideways.
+- The last tab is remembered per café in `localStorage` (through `store`, which wraps access in try/catch).
+
+**Only the visible plan runs.** Switching a tab destroys the old `FloorPlan`, which stops its animation frame, observers and listeners, and creates one for the new tab. Route changes destroy the tabs with the plan, so no frames or timers leak.
+
+**Live data stays café-level.** The sensor measures the whole café, and its headcount is not split by guesswork. The café-level numbers above the tabs are shown as before. Inside a plan, the illustration uses the café's observed people shared by that plan's seat count (largest remainder, so the parts add up). The page says so: «Нийт кафены хэмжилтээр · зураглал бүрт суудлын тоогоор хуваасан дүрслэл». Demo cafés keep their percentage. Per-plan sensors are a later step ([BACKEND_REQUESTS.md](BACKEND_REQUESTS.md) §5).
+
 ## Regression coverage
 
 - `tests/simulation.test.mjs`: frozen demo fidelity, 0 → 1 → 5 → 2 → 0, stable seated visitors, interrupted entry/rebounding counts, original exit completion at zero, standing overflow, no extra staff, stale/offline/invalid values, all layouts and mode switching.

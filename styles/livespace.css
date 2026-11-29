@@ -1989,3 +1989,32 @@ html.rm .ml-you-pulse {
 .ph-cam { display: none }
 @media (pointer:coarse) { .ph-cam { display: flex } }
 @media (max-width:560px) { .pf-where-row { grid-template-columns: 1fr } }
+
+/* ---------- several floor plans in one café (js/features/cafe/plan-tabs.js, admin plan-tabs.js) ---------- */
+.lp-plans { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 4px 0 10px; min-width: 0 }
+.lp-tabs { display: flex; gap: 6px; min-width: 0; max-width: 100%; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: thin; padding: 2px; -webkit-overflow-scrolling: touch }
+.lp-tab { flex: 0 0 auto; min-height: 38px; padding: 7px 14px; border: 1.5px solid var(--line2); border-radius: 999px; background: var(--paper); color: var(--ink2); font: inherit; font-size: 13.5px; font-weight: 700; white-space: nowrap; cursor: pointer; transition: background .2s, color .2s, border-color .2s }
+.lp-tab:hover { border-color: var(--brown); color: var(--ink) }
+.lp-tab[aria-selected="true"] { background: var(--brown); border-color: var(--brown); color: var(--cream) }
+.lp-tab:focus-visible { outline: 3px solid var(--orange); outline-offset: 2px }
+.lp-note { font-size: 12px }
+.own-plantabs .lp-plans { margin-top: 0 }
+.cd-final .plan-card > .lp-plans { grid-column: 1 / -1 }
+.lp-admin { display: grid; gap: 8px; margin-bottom: 10px }
+.lp-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0 }
+.lp-head .lp-tabs { flex: 0 1 auto }
+.lp-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--sand) }
+.lp-row label { display: grid; gap: 3px; font-size: 12px; font-weight: 700; color: var(--ink2) }
+.lp-row input, .lp-row select { min-height: 36px; min-width: 0; max-width: 220px; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px }
+.lp-hint, .lp-msg { margin: 0; font-size: 12.5px }
+.lp-msg:empty { display: none }
+.lp-json summary { cursor: pointer; font-size: 13px; font-weight: 800; color: var(--brown) }
+.lp-json textarea { width: 100%; margin-top: 6px; font: 12px/1.4 ui-monospace, monospace }
+[data-lp-editor][hidden] { display: none }
+@media (prefers-reduced-motion: reduce) { .lp-tab { transition: none } }
+@media (max-width: 560px) { .lp-plans { flex-direction: column; align-items: stretch } .lp-row input, .lp-row select { max-width: 100% } .lp-row label { flex: 1 1 140px } }
+
+/* ---------- header: the bold active link does not move the other links ---------- */
+/* Each link reserves the width of its own bold text (hidden, zero height), so switching routes keeps every link in place. */
+.hd .nav a[data-label] { display: inline-flex; flex-direction: column; align-items: center }
+.hd .nav a[data-label]::before { content: attr(data-label); font-weight: 800; height: 0; overflow: hidden; visibility: hidden; pointer-events: none }

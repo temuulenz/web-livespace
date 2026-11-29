@@ -1,8 +1,8 @@
 /* Café design files.
  *
  * A design is one café's own interior, kept as a data file next to this one and exported
- * from the admin layout editor ("Дизайн файл (JSON)"). The server stores only the template
- * and the classic objects ({ preset, overrides }), so designs with free-form objects live here.
+ * from the admin layout editor ("Дизайн файл (JSON)"). The server now also stores free-form
+ * objects (js/simulation/layout-sanitize.js); a design file still takes precedence for its cafés.
  *
  * To add a café: export its JSON in the editor, save it as `designs/<name>.js`
  * (`export default { id, name, cafes: { ids, names }, layout }`) and list it below.

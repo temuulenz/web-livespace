@@ -521,6 +521,110 @@ try {
     await send('Emulation.setEmulatedMedia', { features: [] });
   });
 
+  await check('several floor plans: a test café gets Hall A, Hall B and Upstairs in the admin editor; save, reload, export/import, delete; public page and owner dashboard', async () => {
+    // Disposable test database only: one seeded café becomes the multi-plan test café.
+    const db = server.app.deps.db, id = 'B', session = `import('/js/services/platform.js').then(({ platform }) => platform.session`;
+    db.prepare('UPDATE cafes SET name = ? WHERE id = ?').run('Туршилтын кафе (олон зураглал)', id);
+    db.prepare("INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('multi-owner','multi-owner@test.local',?,'Олон зураглал','owner',?)").run(await hashPassword('multi-owner-password'), new Date().toISOString());
+    db.prepare("UPDATE cafes SET owner_id = 'multi-owner' WHERE id = ?").run(id);
+    const admin = async () => {
+      await evaluate(`${session}.logout()).catch(() => {})`); await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+      await go('#home'); await go('#admin?tab=cafes');
+      await waitFor(`!!document.querySelector('[data-open-cafe="${id}"]')`); await click(`[data-open-cafe="${id}"]`);
+      await waitFor(`!!document.querySelector('[data-lp-tab]') && !!document.querySelector('[data-lp-editor]:not([hidden]) canvas')`);
+    };
+    const tabs = () => evaluate(`[...document.querySelectorAll('[data-lp-tab]')].map(t => t.textContent)`);
+    const visible = selector => `[data-lp-editor]:not([hidden]) ${selector}`;
+    const exported = async () => { await click('[data-lp-act="export"]'); return JSON.parse(await evaluate(`document.querySelector('[data-lp-json]').value`)); };
+    const items = (layout, plan) => (layout.plans.find(p => p.id === plan).layout.items || []).map(i => i.type);
+    const stored = () => evaluate(`fetch('/api/v1/admin/cafes/${id}').then(r => r.json()).then(d => d.cafe.visualization)`);
+    const save = async () => {
+      const before = JSON.stringify(await stored());
+      await evaluate(`(() => { const f = document.querySelector('[data-form="saveVisualization"]'); f.vstatus.value = 'ready'; f.requestSubmit(); })()`);
+      for (let i = 0; i < 100 && JSON.stringify(await stored()) === before; i++) await delay(50);
+      return (await stored()).layout;
+    };
+    const addPlan = async (name, floor, start) => {
+      await click('[data-lp-act="new"]'); await fill('[data-lp-newname]', name);
+      await evaluate(`(() => { document.querySelector('[data-lp-newfloor]').value = '${floor}'; document.querySelector('[data-lp-start]').value = '${start}'; })()`);
+      await click('[data-lp-act="create"]');
+    };
+    await admin();
+    // One plan: one tab, no plan settings; the café keeps the old format until a second plan exists.
+    assert.deepEqual(await tabs(), ['Үндсэн танхим']);
+    assert.equal(await evaluate(`!!document.querySelector('[data-lp-name]')`), false);
+    await addPlan('Hall B', 1, 'empty');
+    await click(visible('[data-le-item="wall"]'));
+    await addPlan('Upstairs', 2, 'minimal');
+    await click(visible('[data-le-item="stairs"]'));
+    await click('[data-lp-tab="main"]');
+    await evaluate(`(() => { const input = document.querySelector('[data-lp-name]'); input.value = 'Hall A'; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    // Undo/redo and unsaved changes belong to each plan.
+    await click('[data-lp-tab="upstairs"]'); await click(visible('[data-le-act="undo"]'));
+    let layout = await exported();
+    assert.deepEqual(items(layout, 'upstairs'), []); assert.deepEqual(items(layout, 'hall-b'), ['wall']);
+    await click(visible('[data-le-act="redo"]'));
+    layout = await exported();
+    assert.deepEqual(items(layout, 'upstairs'), ['stairs']);
+    let saved = await save();
+    assert.equal(saved.version, 2);
+    assert.deepEqual(saved.plans.map(p => [p.id, p.name, p.floor]), [['main', 'Hall A', 1], ['hall-b', 'Hall B', 1], ['upstairs', 'Upstairs', 2]]);
+    assert.deepEqual(items(saved, 'hall-b'), ['wall']); assert.deepEqual(items(saved, 'upstairs'), ['stairs']);
+    // Reload, then export → delete → import gives the same plans back.
+    await admin();
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    await evaluate(`document.querySelector('.lp-admin').scrollIntoView()`);
+    await shot('multi-plan-admin');
+    const all = await exported();
+    await evaluate(`window.confirm = () => true`);
+    await click('[data-lp-tab="upstairs"]'); await click('[data-lp-act="delete"]');
+    assert.equal((await tabs()).length, 2);
+    await evaluate(`document.querySelector('[data-lp-json]').value = ${JSON.stringify(JSON.stringify(all))}`); await click('[data-lp-act="import"]');
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    assert.deepEqual(await exported(), all);
+    await click('[data-lp-tab="hall-b"]'); await click('[data-lp-act="left"]');
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall B', '1-р давхар · Hall A', '2-р давхар · Upstairs']);
+    saved = await save();
+    assert.deepEqual(saved.plans.map(p => p.id), ['hall-b', 'main', 'upstairs']);
+    // Public page: tabs above the plan, café-level numbers, only the open plan is drawn.
+    await evaluate(`${session}.logout())`);
+    await navigateDocument('Page.navigate', { url: `${origin}/?plans=1#cafe-${id}` });
+    await waitFor(`document.querySelectorAll('.lp-plans [data-lp-plan]').length === 3 && !!document.querySelector('#planWrap canvas')`, 200);
+    await click('[data-lp-plan="upstairs"]');
+    await waitFor(`document.querySelector('[data-lp-plan="upstairs"]').getAttribute('aria-selected') === 'true'`);
+    assert.equal(await evaluate(`document.querySelectorAll('#planWrap canvas').length`), 1);
+    await evaluate(`document.querySelector('.plan-card').scrollIntoView()`);
+    await shot('multi-plan-public');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await delay(300);
+    assert.ok(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), 'no horizontal scroll at 390 px');
+    await evaluate(`document.querySelector('.lp-plans').scrollIntoView({ block: 'center' })`);
+    await shot('multi-plan-public-390');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    // Owner dashboard: the same tabs; switching keeps one canvas.
+    await evaluate(`${session}.login({ email: 'multi-owner@test.local', password: 'multi-owner-password' }))`);
+    await go('#home'); await go('#owner');
+    await waitFor(`!!document.querySelector('[data-own-tab="today"]')`, 200); await click('[data-own-tab="today"]');
+    await waitFor(`!!document.querySelector('.own-vis')`, 200);
+    await evaluate(`(() => { const d = document.querySelector('details.own-vis'); if (d && !d.open) document.querySelector('[data-own-open="vis"]').click(); })()`);
+    await waitFor(`document.querySelectorAll('[data-own-plantabs] [data-lp-plan]').length === 3 && !!document.querySelector('.own-plan canvas')`, 200);
+    await click('[data-own-plantabs] [data-lp-plan="main"]');
+    await waitFor(`document.querySelector('[data-own-plantabs] [data-lp-plan="main"]').getAttribute('aria-selected') === 'true'`);
+    assert.equal(await evaluate(`document.querySelectorAll('.own-plan canvas').length`), 1);
+    await evaluate(`document.querySelector('.own-vis').scrollIntoView(); scrollBy(0, -150)`);
+    await shot('multi-plan-owner');
+    // Back to one plan: deleting plans saves the old one-plan format again.
+    await admin();
+    await evaluate(`window.confirm = () => true`);
+    await click('[data-lp-tab="upstairs"]'); await click('[data-lp-act="delete"]');
+    await click('[data-lp-tab="hall-b"]'); await click('[data-lp-act="delete"]');
+    assert.deepEqual(await tabs(), ['Hall A']);
+    saved = await save();
+    assert.equal(saved.version, undefined); assert.equal(saved.preset, 'artistic');
+    await evaluate(`${session}.logout())`);
+  });
+
   await check('browser console has no uncaught errors', async () => {
     const errors = events.filter(e => e.method === 'Runtime.exceptionThrown').map(e => e.params.exceptionDetails.exception?.description || e.params.exceptionDetails.text);
     assert.deepEqual(errors, []);

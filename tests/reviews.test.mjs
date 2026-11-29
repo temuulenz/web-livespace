@@ -8,7 +8,7 @@ import {readFileSync} from 'node:fs';
 const ratings=(n,comment='')=>({taste:n,service:n,comfort:n,value:n,study:n,comment});
 function fixture(){const f=businessFixture();return {...f,reviews:createReviewService({sql:f.sql,fail,id})};}
 test('five integer ratings, no-review null, uniqueness, editing, author deletion and incremental bins',async()=>{
- assert.equal(readFileSync(new URL('../cloudflare/migrations/0012_reviews.sql',import.meta.url),'utf8'),REVIEWS_SCHEMA);
+ assert.equal(readFileSync(new URL('../cloudflare/migrations/0012_reviews.sql',import.meta.url),'utf8').replace(/\r\n/g,'\n'),REVIEWS_SCHEMA);
  const {db,reviews,customer,owner}=fixture();try{
  assert.equal((await reviews.summary('a')).overall_average,null);
  for(const bad of [0,6,1.5,'5'])await assert.rejects(reviews.create('a',ratings(bad),customer),{status:422});

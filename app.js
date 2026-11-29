@@ -2,6 +2,7 @@ import { $, $$, clamp, isMobile } from './js/dom.js';
 import { store } from './js/storage.js';
 import { Prefs, F, favs } from './js/state.js';
 import { bindPlanSheet } from './js/features/cafe/plan-sheet.js';
+import { planTabs } from './js/features/cafe/plan-tabs.js';
 import { I, pinSVG, cardPin } from './js/icons.js';
 import { Snd } from './js/audio.js';
 import { SS, WIFI, WIFI_S, TOTAL_SEATS, getCafes, byId } from './js/cafes.js';
@@ -53,6 +54,8 @@ const CAFES = getCafes();
 let cmpIds = [];
 let sensorHistoryView = null, liveNoiseView = null, detailSheetOff = null;
 let selId = null, mapCtl = null, fp = null, homeDiscovery = null, cdCafe = null, pageComp = null;
+// Several floor plans in one café: the tab bar above the plan (null for a café with one plan).
+let detailPlans = null;
 let navDepth = 0;
 // Cafés without live data yet are shown like closed ones, with an honest reason.
 const closedText = c => c.status_text || `${c.opens} нээгдэнэ`;
@@ -518,7 +521,7 @@ function summaryHTML(c) {
 function buildCafe(c) {
   sensorHistoryView?.destroy(); sensorHistoryView = null;
   liveNoiseView?.destroy(); liveNoiseView = null; dropCust();
-  detailSheetOff?.(); detailSheetOff = null;
+  detailSheetOff?.(); detailSheetOff = null; detailPlans?.destroy(); detailPlans = null;
   const fp_ = freePct(c), demo = dataMode(c) === 'demo';
   const location = [c.district, c.address].filter(Boolean).map(escapeHTML).join(' · ');
   const introduction = `${c.description || c.note ? `<p>${escapeHTML(c.description || c.note)}</p>` : ''}${tagPills({tags: c.tags || []})}`;
@@ -589,7 +592,10 @@ function buildCafe(c) {
   if (!c.open) { tickFreshness(); return; }
   syncDetailNoise(c); renderWF(c.wifi, c);
   // floor plan
-  fp = new FloorPlan($('#planWrap'), { ...c, occ: c.occ ?? 40 }, { onStats: updSeats, onEvent: logEvent, onSeat: seatInfo, sound: c.sound, fit: true });
+  // Several floor plans (js/features/cafe/plan-tabs.js): tabs above the plan. One plan → no tabs, unchanged.
+  detailPlans = planTabs(c, { onSelect: () => swapDetailPlan() });
+  if (detailPlans) $('#viewPlan').before(detailPlans.el);
+  fp = new FloorPlan($('#planWrap'), { ...(detailPlans ? detailPlans.share(c) : c), occ: c.occ ?? 40 }, { onStats: updSeats, onEvent: logEvent, onSeat: seatInfo, sound: c.sound, fit: true, ...detailPlans?.options() });
   syncDetailPlan(c);
   // Optional VIP room (layout editor): booked separately, never filled by walk-in guests.
   if (fp.L.vip) { const n = fp.seats.filter(s => s.zone === 'vip').length, el = $('#vipNote'); el.hidden = false; el.innerHTML = `<b>★ ${escapeHTML(fp.L.vip.name || 'VIP өрөө')}</b> · ${n} суудал · тусдаа өрөө.` }
@@ -605,16 +611,27 @@ function buildCafe(c) {
   detailSheetOff = bindPlanSheet($('.cd'), fp, () => tableHTML(c, fp.stats()));
   tickFreshness();
 }
+// Another plan tab: only the visible plan is drawn and animated, so the old one is destroyed.
+function swapDetailPlan() {
+  const c = cdCafe; if (!fp || !c || !detailPlans) return;
+  const sound = fp.sound; detailSheetOff?.(); detailSheetOff = null; fp.destroy(); $('#planWrap').replaceChildren(); seatInfo(null);
+  fp = new FloorPlan($('#planWrap'), { ...detailPlans.share(c), occ: c.occ ?? 40 }, { onStats: updSeats, onEvent: logEvent, onSeat: seatInfo, sound, fit: true, ...detailPlans.options() });
+  const vip = $('#vipNote'); vip.hidden = !fp.L.vip; vip.innerHTML = fp.L.vip ? `<b>★ ${escapeHTML(fp.L.vip.name || 'VIP өрөө')}</b> · ${fp.seats.filter(s => s.zone === 'vip').length} суудал · тусдаа өрөө.` : '';
+  syncDetailPlan(c);
+  detailSheetOff = bindPlanSheet($('.cd'), fp, () => tableHTML(c, fp.stats()));
+}
 function syncDetailPlan(c) {
   if (!fp) return;
   const wasControlled = fp.telemetryControlled;
-  fp.syncTelemetry(c, platform.config.sensor_stale_after_sec ?? 30);
+  fp.syncTelemetry(detailPlans ? detailPlans.share(c) : c, platform.config.sensor_stale_after_sec ?? 30);
   if (wasControlled !== fp.telemetryControlled) seatInfo(null);
   const table = $('#viewTable'); if (table && !table.hidden) table.innerHTML = tableHTML(c, fp.stats());
   for (const id of ['addG', 'remG']) { const button = $('#' + id); if (button) button.disabled = fp.telemetryControlled; }
   const note = $('[data-plan-reliability]');
+  // Café-level count, also when a plan tab shows only its share.
+  const people = detailPlans ? detailPlans.cafePeople(c, platform.config.sensor_stale_after_sec ?? 30) : fp.observedPeople;
   if (note) note.textContent = fp.telemetryControlled
-    ? `${fp.observedPeople == null ? 'Хүний тоо тодорхойгүй · unknown occupancy.' : `Ажиглагдсан хүмүүс: ${fp.observedPeople}.`} Байрлал нь зөвхөн дүрслэл · illustrative positions, бодит байршил хянаагүй. Суудлын төлөв тодорхойгүй. Суух болон гарах хөдөлгөөн нь жишээ анимац; бодит сул суудал тогтоохгүй.`
+    ? `${people == null ? 'Хүний тоо тодорхойгүй · unknown occupancy.' : `Ажиглагдсан хүмүүс: ${people}.`} Байрлал нь зөвхөн дүрслэл · illustrative positions, бодит байршил хянаагүй. Суудлын төлөв тодорхойгүй. Суух болон гарах хөдөлгөөн нь жишээ анимац; бодит сул суудал тогтоохгүй.`
     : dataMode(c) === 'demo' ? 'Дүрслэл: хүмүүс болон суудлын байрлал нь жишээ анимац — бодит хүмүүсийн байрлал биш.' : 'Дүрслэл / simulation · SIMULATED: хүмүүс болон суудлын байрлал нь жишээ.';
 }
 function syncDetailNoise(c) {
@@ -813,7 +830,7 @@ const lazyPage = (load, props) => () => {
 };
 function teardown() {
   navToken++;
-  pageTasks.clear(); detailSheetOff?.(); detailSheetOff = null; liveNoiseView?.destroy(); liveNoiseView = null; dropCust(); Snd.stopAmb(); if (fp) { fp.destroy(); fp = null } if (mapCtl) { mapCtl.destroy(); mapCtl = null } if (homeDiscovery) { homeDiscovery.destroy(); homeDiscovery = null } refreshResults = () => { }; closeModal();
+  pageTasks.clear(); detailSheetOff?.(); detailSheetOff = null; detailPlans?.destroy(); detailPlans = null; liveNoiseView?.destroy(); liveNoiseView = null; dropCust(); Snd.stopAmb(); if (fp) { fp.destroy(); fp = null } if (mapCtl) { mapCtl.destroy(); mapCtl = null } if (homeDiscovery) { homeDiscovery.destroy(); homeDiscovery = null } refreshResults = () => { }; closeModal();
   if (pageComp) { pageComp.destroy(); pageComp = null } if (partnerCleanup) { partnerCleanup(); partnerCleanup = null } cdCafe = null;
 }
 const router = createRouter({

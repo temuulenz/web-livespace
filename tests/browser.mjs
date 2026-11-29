@@ -196,6 +196,55 @@ try {
     await evaluate(`history.forward()`);
     await waitFor(`location.hash === '#explore' && !!document.querySelector('#exMap')`);
   });
+  await check('several floor plans: tabs above the plan, only the visible plan runs, one-plan cafés show no tabs', async () => {
+    const layout = { version: 2, plans: [
+      { id: 'hall-a', name: 'Hall A', floor: 1, order: 0, layout: { preset: 'minimal', overrides: {} } },
+      { id: 'hall-b', name: 'Hall B', floor: 1, order: 1, layout: { preset: 'artistic', overrides: {}, items: [{ id: 'wall-1', type: 'wall', x: 400, y: 260, w: 12, h: 300 }] } },
+      { id: 'upstairs', name: 'Upstairs', floor: 2, order: 2, layout: { preset: 'minimal', overrides: { door: { side: 'left', at: 120 } }, items: [{ id: 'stairs-1', type: 'stairs', x: 110, y: 200 }] } }
+    ] };
+    await navigate('#cafe-F');
+    assert.equal(await evaluate(`!!document.querySelector('.lp-plans, [data-lp-plan]')`), false, 'a café with one plan has no tabs');
+    const open = async () => {
+      await navigate('#home');
+      await evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); byId('A').visualization = { status: 'ready', layout: ${JSON.stringify(layout)} }; location.hash = '#cafe-A'; })()`);
+      await waitFor(`!!document.querySelector('.lp-plans [data-lp-plan]') && !!document.querySelector('#planWrap canvas')`);
+      await evaluate(`__advance(5)`);
+    };
+    await open();
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('[data-lp-plan]')].map(t => t.textContent)`), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'hall-a');
+    assert.match(await evaluate(`document.querySelector('.lp-plans').textContent`), /Нийт кафены хэмжилтээр/);
+    // Switching tabs destroys the hidden plan: one canvas, and the frame count does not grow.
+    const settle = async () => { await evaluate(`__advance(5)`); await delay(120); await evaluate(`__advance(5)`); return evaluate(`__pendingFrames()`); };
+    await evaluate(`window.__cv = document.querySelector('#planWrap canvas')`);
+    await click('[data-lp-plan="upstairs"]');
+    const frames = await settle();
+    assert.equal(await evaluate(`document.querySelectorAll('#planWrap canvas').length`), 1);
+    assert.equal(await evaluate(`window.__cv.isConnected`), false, 'the old plan was removed');
+    for (const id of ['hall-a', 'hall-b', 'upstairs', 'hall-a', 'upstairs']) await click(`[data-lp-plan="${id}"]`);
+    assert.ok(await settle() <= frames, 'no leaked animation frames');
+    assert.equal(await evaluate(`document.querySelectorAll('#planWrap canvas').length`), 1);
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'upstairs');
+    // Keyboard: arrows move between tabs and wrap around.
+    await evaluate(`document.querySelector('[data-lp-plan="upstairs"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    assert.equal(await evaluate(`document.activeElement.dataset.lpPlan`), 'hall-a');
+    await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'hall-b');
+    await click('[data-view="table"]'); await click('[data-view="plan"]');
+    // The last tab is remembered per café.
+    await open();
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'hall-b');
+    try {
+      for (const width of [320, 390]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
+        await delay(150);
+        assert.ok(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), `no page scroll at ${width}`);
+        assert.ok(await evaluate(`document.querySelector('.lp-tabs').getBoundingClientRect().right <= innerWidth`), `tabs fit at ${width}`);
+      }
+    } finally {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  });
   await check('desktop header stays aligned across navigation routes', async () => {
     const layout = () => evaluate(`[...document.querySelectorAll('.hd, .hd .logo, .hd .nav a, .hd-r')].map(el => {
       const { x, y, width, height } = el.getBoundingClientRect();
