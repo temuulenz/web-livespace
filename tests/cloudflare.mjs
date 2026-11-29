@@ -40,7 +40,9 @@ try {
   cli('d1','execute','livespace','--local','--command',"INSERT INTO cafes(id,name,owner_id,status,created_at,updated_at) VALUES('menu-cf','Menu fixture','admin','active','2026-01-01','2026-01-01')");
   const base='/owner/cafes/menu-cf/menu';
   assert.equal((await api(base+'/categories','GET',undefined,false)).res.status,401);
-  assert.equal((await api('/owner/cafes/B/menu/categories')).res.status,404);
+  // Administrators may maintain any café's menu (scope 'manage'); other owners still get 404 (tests/admin-cafes.test.mjs).
+  assert.equal((await api('/owner/cafes/B/menu/categories')).res.status,200);
+  assert.equal((await api('/owner/cafes/no-such-cafe/menu/categories')).res.status,404);
   let result=await api(base+'/categories','POST',{name:'Coffee',published:true});assert.equal(result.res.status,201,JSON.stringify(result.data));const category=result.data.item;
   result=await api(base+'/products','POST',{category_id:category.id,name:'Latte',base_price:4000,published:true});assert.equal(result.res.status,201,JSON.stringify(result.data));let product=result.data.item;
   assert.equal((await api('/cafes/menu-cf/menu')).data.products.length,1);
@@ -183,6 +185,20 @@ try {
   assert.deepEqual(dev.kv_namespaces,[{binding:'TEMPLATES',id:'802c68b8a7d64f11a5d7257e8da3b5a7'}]);
   for(const key of ['name','account_id','kv_namespaces'])delete prod[key],delete dev[key];
   assert.deepEqual(dev,prod);
+ });
+ await check('admin registers a café on the Worker with only a name or with its owner; a wrong owner never undoes it',async()=>{
+  assert.equal((await api('/admin/cafes','POST',{name:'X'},false)).res.status,401);
+  const bare=await api('/admin/cafes','POST',{name:'  Шинэ кафе  '});assert.equal(bare.res.status,201,JSON.stringify(bare.data));
+  assert.deepEqual([bare.data.cafe.name,bare.data.cafe.status,bare.data.owner,bare.data.owner_error],['Шинэ кафе','contacting',null,null]);
+  assert.ok((await api('/admin/cafes')).data.cafes.some(c=>c.id===bare.data.cafe.id));
+  const later=await api('/admin/cafes/'+bare.data.cafe.id+'/owner','PUT',{email:'cf-owner@test.mn'});assert.equal(later.data.owner.email,'cf-owner@test.mn');
+  const full=await api('/admin/cafes','POST',{name:'Номт 2',category:'Коворкинг',hours:'08:00–22:00',total_seats:40,data_mode:'demo',status:'under_review',lat:47.918,lng:106.917,owner_email:'CF-OWNER@test.mn'});
+  assert.equal(full.res.status,201,JSON.stringify(full.data));assert.equal(full.data.owner.email,'cf-owner@test.mn');
+  const row=(await api('/admin/cafes/'+full.data.cafe.id)).data.cafe;assert.deepEqual([row.status,row.data_mode,row.total_seats,row.owner.email],['under_review','demo',40,'cf-owner@test.mn']);assert.ok(Number.isFinite(row.map_x));
+  const wrong=await api('/admin/cafes','POST',{name:'Эзэмшигчгүй',owner_email:'user@test.mn'});assert.equal(wrong.res.status,201);assert.equal(wrong.data.owner,null);assert.ok(wrong.data.owner_error);
+  assert.equal((await api('/admin/cafes','POST',{})).res.status,422);
+  assert.equal((await api('/admin/cafes','POST',{name:'X',hours:'all day'})).res.status,422);
+  assert.equal((await api('/admin/cafes','POST',{name:'X',status:'active'})).res.status,400);
  });
  await check('configure cafe and register simulated device',async()=>{assert.equal((await api('/admin/cafes/A','PATCH',{data_mode:'live',hours:'00:00–23:59'})).res.status,200);});
  const registered=await api('/admin/devices','POST',{id:'CF-SIM',cafe_id:'A',kind:'simulator',is_test:false});assert.equal(registered.res.status,201,JSON.stringify(registered.data));const t=registered.data.token;
