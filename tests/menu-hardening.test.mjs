@@ -7,7 +7,7 @@ import {tinyJpeg} from './support/server.mjs';
 import {MENU_HARDENING_SCHEMA} from '../shared/business/menu-hardening-schema.mjs';
 import {readFileSync} from 'node:fs';
 test('hardening migration parity and atomic tenant quotas across concurrent writers',async()=>{
- assert.equal(readFileSync(new URL('../cloudflare/migrations/0010_menu_hardening.sql',import.meta.url),'utf8'),MENU_HARDENING_SCHEMA);
+ assert.equal(readFileSync(new URL('../cloudflare/migrations/0010_menu_hardening.sql',import.meta.url),'utf8').replace(/\r\n/g,'\n'),MENU_HARDENING_SCHEMA);
  const {db,menu,owner}=businessFixture();try{
  const insert=db.prepare("INSERT INTO menu_categories(id,cafe_id,name,created_at,updated_at) VALUES(?,'a','Category','x','x')");
  for(let i=0;i<99;i++)insert.run('cat'+i);
