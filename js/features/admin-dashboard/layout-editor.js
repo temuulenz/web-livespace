@@ -255,7 +255,7 @@ export class LayoutEditor {
 
   getLayout() {
     const items = (this.L.items || []).length ? { items: copy(this.L.items) } : {};
-    return { preset: this.preset, overrides: arrangementOf(this.L), ...(this.look ? { look: copy(this.look) } : {}), ...items };
+    return { preset: this.preset, overrides: arrangementOf(this.L), ...(this.look ? { look: copy(this.look) } : {}), ...items, ...(this.L.templateId ? { templateId: this.L.templateId } : {}) };
   }
   setLayout(layout) { this.init(layout); this.sel = null; this.renderLooks(); this.redraw(); this.sync(); }
   destroy() { this.events.abort(); cancelAnimationFrame(this.frame); this.fp.destroy(); }

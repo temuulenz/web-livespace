@@ -67,6 +67,64 @@ A café can have several separate floor plans, for example «1-р давхар �
 
 **Live data stays café-level.** The sensor measures the whole café, and its headcount is not split by guesswork. The café-level numbers above the tabs are shown as before. Inside a plan, the illustration uses the café's observed people shared by that plan's seat count (largest remainder, so the parts add up). The page says so: «Нийт кафены хэмжилтээр · зураглал бүрт суудлын тоогоор хуваасан дүрслэл». Demo cafés keep their percentage. Per-plan sensors are a later step ([BACKEND_REQUESTS.md](BACKEND_REQUESTS.md) §5).
 
+## Floor-plan templates
+
+Admins manage templates in «Загварын сан»:
+
+- create, edit, copy and delete templates;
+- preview each one live (the `FloorPlan` engine in editor mode, drawn once, no animation loop);
+- start a new template from «Минимал» or «Артистик», or from a café plan («Энэ зураглалаас загвар үүсгэх»).
+
+The built-in «Минимал» and «Артистик» stay in `js/simulation/layouts.js`. They are read-only and can only be copied. They are always listed first, and they are the fallback when the store is missing, empty or failing: `GET /api/v1/templates` then returns the built-ins, never a 500. Every café saved with `preset: 'minimal' | 'artistic'` renders exactly as before.
+
+```js
+{ id: 'artistic-warm', name: 'Артистик — дулаан', base: 'minimal' | 'artistic',
+  look: { floorStyle, floor, wall, wood, sofa, plant, accent },   // the editor's look fields
+  starter: { preset, overrides, items } | null,                    // optional starting furniture
+  builtIn: false, updated_at }
+```
+
+**Checks.** `js/simulation/template-sanitize.js` is pure and DOM-free, and is used by the editor, Node and the Worker:
+
+- `id` matches `[a-z0-9-]{2,40}`;
+- `name` is 1–40 characters;
+- `base` is `minimal` or `artistic`;
+- colours are `#RRGGBB` and the floor style is tiles, terrazzo or wood;
+- the starter is checked with `sanitizeLayout`;
+- the whole template is at most 64 KB.
+
+Bad input is answered with 400, an existing id with 409, and changing or deleting a built-in with 403.
+
+**Storage.** `server/services/templates.mjs` is one module with two backends:
+
+- `createTemplateStore({ kv })` uses the Worker's KV binding `TEMPLATES`;
+- `createTemplateStore({ file })` uses `data/templates.json` on the local Node server.
+
+| Key | Content |
+| --- | --- |
+| `template:<id>` | the template |
+| `templates:index` | `[{ id, name, updated_at }]`, so a request never lists all keys |
+| `template:<id>:v<ms>` | saved versions; the last 10 are kept, and they stay after a delete |
+
+KV is eventually consistent (about 60 s), so after a write the API returns the saved template and the admin UI uses it at once.
+
+**API.** The same responses come from Node (`server/routes/templates.mjs`) and the Worker (`cloudflare/templates.mjs`):
+
+| Route | Who |
+| --- | --- |
+| `GET /api/v1/templates` | everyone |
+| `POST /api/v1/admin/templates` | administrators only |
+| `PUT /api/v1/admin/templates/:id` | administrators only |
+| `DELETE /api/v1/admin/templates/:id` | administrators only |
+| `POST /api/v1/admin/templates/:id/duplicate` | administrators only |
+
+**Copy, not link.** In the café editor, «Загвар хэрэглэх» applies a template to the open plan only:
+
+- «Зөвхөн өнгө» copies the look.
+- «Өнгө + эхлэлийн тавилга» also copies the starter.
+
+The plan's layout stores the values plus `templateId`, for information only. `sanitizeLayout` keeps that optional `templateId`; old layouts give byte-identical output. Changing or deleting a template later never changes a café. Undo (Ctrl+Z) takes the plan back, and the owner dashboard is unchanged.
+
 ## Regression coverage
 
 - `tests/simulation.test.mjs`: frozen demo fidelity, 0 → 1 → 5 → 2 → 0, stable seated visitors, interrupted entry/rebounding counts, original exit completion at zero, standing overflow, no extra staff, stale/offline/invalid values, all layouts and mode switching.

@@ -84,3 +84,33 @@ The 2026-10 refactor audit is in [REFACTOR_REPORT.md](REFACTOR_REPORT.md).
 ## Cloudflare production backend
 
 The backend is deployed at **https://livespace.temuulenbayarjargal.workers.dev** on Workers Free, with D1 and SQLite Durable Objects. The separate implementation preserves the local Node fallback. See [deployment commands and rollout gates](docs/CLOUDFLARE_DEPLOYMENT.md), [local verification](docs/CLOUDFLARE_TESTING.md), and [Phase E checkpoint](docs/PHASE_E_PROGRESS.md). The existing production Worker is named `livespace`. Production verification passed, including authenticated WSS and browser polling. The approved client-originated heartbeat, measured Free-plan budgets, secure device-token path and recovery command are documented there. GitHub main-branch automatic builds remain enabled; no Git operations were performed.
+
+## Floor-plan templates (Cloudflare KV)
+
+Admins manage floor-plan templates in «Загварын сан» (admin → Загварын сан). The built-in «Минимал» and «Артистик» in `js/simulation/layouts.js` are always available, so the site works when KV is empty, slow or missing. See [templates](docs/LIVE_VISUALIZATION.md#floor-plan-templates).
+
+- **Local Node server (`npm start`)**: templates are stored in `data/templates.json` (or `$LS_DATA_DIR/templates.json`). No Cloudflare is needed.
+- **Local Worker (`wrangler.dev.jsonc`)**: local development and tests only. It uses the developer account and the existing `TEMPLATES` namespace. With `--local`, D1, Durable Objects and KV all live under `.wrangler/`, and nothing remote is touched:
+
+  ```sh
+  npx wrangler d1 migrations apply livespace --local --config wrangler.dev.jsonc
+  npx wrangler d1 execute livespace --local --config wrangler.dev.jsonc --file cloudflare/seed.sql
+  node scripts/seed-templates.mjs --local
+  npx wrangler dev --local --config wrangler.dev.jsonc
+  ```
+
+  Never use `wrangler.dev.jsonc` with `--remote` for D1, and never deploy with it.
+- **Production (`wrangler.jsonc`)**: there is no `TEMPLATES` binding yet. Until there is, the Worker lists only the built-ins, and template writes answer 503. To enable it, the owner of the production account creates the namespace there:
+
+  ```sh
+  npx wrangler kv namespace create TEMPLATES
+  ```
+
+  Then add the namespace's own id to `wrangler.jsonc`:
+
+  ```jsonc
+  "kv_namespaces": [{ "binding": "TEMPLATES", "id": "<id from that account>" }]
+  ```
+
+  Do not reuse the development namespace id. Then seed the built-ins with `node scripts/seed-templates.mjs --remote --config wrangler.jsonc`.
+- **Seeding is idempotent.** It writes only `template:minimal` and `template:artistic`, which are reserved ids, so admin-made templates are never overwritten. `node scripts/seed-templates.mjs` without flags seeds the local Node file.

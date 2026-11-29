@@ -2,6 +2,7 @@ import {promotionsRoute} from './promotions.mjs';
 import {databaseReady,readinessPayload} from '../shared/readiness.mjs';
 import {authorizedBatch} from '../shared/business/write-authorization.mjs';
 import {reviewsRoute} from './reviews.mjs';
+import {templatesRoute} from './templates.mjs';
 import {inventoryRoute} from './inventory.mjs';
 import { menuRoute } from './menu.mjs';
 import { resourceSnapshot } from './resources.mjs';
@@ -62,6 +63,8 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  const reviewResponse=await reviewsRoute(req,env,limit);if(reviewResponse)return reviewResponse;
  const inventoryResponse=await inventoryRoute(req,env,limit);if(inventoryResponse)return inventoryResponse;
  const menuResponse=await menuRoute(req,env,limit);if(menuResponse)return menuResponse;
+ // Floor-plan templates in KV (binding TEMPLATES); without the binding only the built-ins are listed.
+ const templateResponse=await templatesRoute(req,env,limit);if(templateResponse)return templateResponse;
  if(p==='/api/v1/analytics/events' && m==='POST') {
   if(env.LS_ANALYTICS_ENABLED!=='1'||!env.ANALYTICS)fail(404,'not_found','Analytics collection disabled');
   limit('analytics:'+(req.headers.get('cf-connecting-ip')||'local'),20,60000);

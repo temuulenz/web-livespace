@@ -11,6 +11,8 @@ import { LayoutEditor, cleanConfig } from './layout-editor.js';
 import { plansOf, planLabel, floorLabel, toLayout, planInterior, addPlan, removePlan, renamePlan, movePlan } from '../../simulation/plans.js';
 import { PLAN_LIMITS, isMultiPlan, sanitizePlans } from '../../simulation/layout-sanitize.js';
 import { Snd } from '../../audio.js';
+// Floor-plan templates from the template library (KV): applied to the open plan only.
+import { TemplatePicker } from './template-picker.js';
 import { escapeHTML } from '../../../framework/index.js';
 
 // «Хоосон»: the room, the counter and the entrance only.
@@ -29,6 +31,7 @@ export class PlanEditor {
         <div class="le-tools"><button type="button" class="chip" data-lp-act="export">JSON гаргах</button><button type="button" class="chip" data-lp-act="import">JSON-оос ачаалах</button></div>
       </details>
       <p class="muted lp-msg" data-lp-msg aria-live="polite"></p>
+      <div data-lp-tpl></div>
       <div data-lp-editors></div></div>`;
     this.bar = root.querySelector('[data-lp-bar]'); this.host = root.querySelector('[data-lp-editors]');
     const on = (type, fn) => root.addEventListener(type, fn, { signal: this.events.signal });
@@ -36,6 +39,7 @@ export class PlanEditor {
     on('change', e => this.change(e));
     on('keydown', e => this.key(e));
     this.load(layout || null);
+    this.picker = new TemplatePicker(root.querySelector('[data-lp-tpl]'), { editor: () => this.editorFor(this.plan()).editor, label: () => this.plans.length > 1 ? planLabel(this.plan()) : 'энэ зураглал' });
   }
 
   load(layout) {
@@ -69,7 +73,7 @@ export class PlanEditor {
   /* ---------- the same interface as LayoutEditor ---------- */
   getLayout() { return toLayout(this.current()); }
   setLayout(layout) { if (isMultiPlan(layout)) this.load(layout); else this.editorFor(this.plan()).editor.setLayout(layout); }
-  destroy() { this.events.abort(); for (const { editor } of this.editors.values()) editor.destroy(); this.editors.clear(); }
+  destroy() { this.events.abort(); this.picker?.destroy(); for (const { editor } of this.editors.values()) editor.destroy(); this.editors.clear(); }
 
   say(text) { this.root.querySelector('[data-lp-msg]').textContent = text; }
   render() {

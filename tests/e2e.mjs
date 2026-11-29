@@ -625,6 +625,72 @@ try {
     await evaluate(`${session}.logout())`);
   });
 
+  await check('floor-plan templates: admin creates «Артистик — дулаан», applies it to Hall B of the test café; the public page shows its colours; deleting it leaves the café unchanged', async () => {
+    const id = 'B', session = `import('/js/services/platform.js').then(({ platform }) => platform.session`;
+    const FLOOR = '#9FD3E8'; // a light blue no built-in template uses
+    await evaluate(`${session}.logout()).catch(() => {})`); await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+    // The multi-plan test café (disposable database): Hall A, Hall B and Upstairs.
+    const plans = { version: 2, plans: [
+      { id: 'hall-a', name: 'Hall A', floor: 1, order: 0, layout: { preset: 'artistic', overrides: {} } },
+      { id: 'hall-b', name: 'Hall B', floor: 1, order: 1, layout: { preset: 'minimal', overrides: {} } },
+      { id: 'upstairs', name: 'Upstairs', floor: 2, order: 2, layout: { preset: 'minimal', overrides: {} } }] };
+    assert.equal((await pageFetch(`/api/v1/admin/cafes/${id}/visualization`, 'PUT', { status: 'ready', layout: plans })).visualization.layout.plans.length, 3);
+    // «Загварын сан»: built-ins with live previews, then a new template from Артистик.
+    await go('#home'); await go('#admin?tab=templates');
+    await waitFor(`document.querySelectorAll('[data-tpl-id]').length >= 2 && document.querySelectorAll('[data-tpl-preview] canvas').length >= 2`, 200);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('[data-tpl-id]')].slice(0, 2).map(c => c.dataset.tplId)`), ['minimal', 'artistic']);
+    assert.equal(await evaluate(`!!document.querySelector('[data-tpl-id="minimal"] [data-tpl-act="delete"]')`), false, 'built-ins cannot be deleted');
+    await evaluate(`document.querySelector('[data-tpl-newbase]').value = 'artistic'`); await click('[data-tpl-act="new"]');
+    await waitFor(`!!document.querySelector('.tpl-edit [data-tpl-canvas] canvas')`, 200);
+    await fill('[data-tpl="name"]', 'Артистик — дулаан'); await fill('[data-tpl="id"]', 'artistic-warm');
+    await evaluate(`(() => { const s = document.querySelector('[data-tpl="floorStyle"]'); s.value = 'tiles'; s.dispatchEvent(new Event('change', { bubbles: true })); const f = document.querySelector('[data-tpl="floor"]'); f.value = '${FLOOR.toLowerCase()}'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await click('[data-tpl-act="save"]');
+    await waitFor(`!!document.querySelector('[data-tpl-id="artistic-warm"] [data-tpl-preview] canvas') && !document.querySelector('.tpl-edit')`, 200);
+    await evaluate(`document.querySelector('[data-tpl-id="artistic-warm"]').scrollIntoView({ block: 'center' })`);
+    await shot('templates-library');
+    const listed = await pageFetch('/api/v1/templates');
+    const made = listed.templates.find(t => t.id === 'artistic-warm');
+    assert.deepEqual([made.name, made.base, made.look.floorStyle, made.look.floor, made.builtIn], ['Артистик — дулаан', 'artistic', 'tiles', FLOOR, false]);
+    // Apply it to Hall B only (colours), save, reload.
+    await go('#home'); await go('#admin?tab=cafes');
+    await waitFor(`!!document.querySelector('[data-open-cafe="${id}"]')`); await click(`[data-open-cafe="${id}"]`);
+    await waitFor(`!!document.querySelector('[data-lp-tab="hall-b"]') && !!document.querySelector('[data-tp-select] option[value="artistic-warm"]')`, 200);
+    await click('[data-lp-tab="hall-b"]');
+    await evaluate(`(() => { document.querySelector('[data-tp-select]').value = 'artistic-warm'; document.querySelector('[data-tp-mode]').value = 'look'; })()`);
+    await click('[data-tp-act="apply"]');
+    assert.match(await evaluate(`document.querySelector('[data-tp-msg]').textContent`), /Hall B/);
+    await evaluate(`document.querySelector('.lp-admin').scrollIntoView()`);
+    await shot('templates-admin-picker');
+    const before = JSON.stringify((await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization);
+    await evaluate(`(() => { const f = document.querySelector('[data-form="saveVisualization"]'); f.vstatus.value = 'ready'; f.requestSubmit(); })()`);
+    for (let i = 0; i < 100 && JSON.stringify((await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization) === before; i++) await delay(50);
+    const saved = (await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization.layout;
+    const plan = name => saved.plans.find(p => p.id === name).layout;
+    assert.deepEqual([plan('hall-b').templateId, plan('hall-b').look.floor, plan('hall-b').preset], ['artistic-warm', FLOOR, 'artistic']);
+    assert.equal(plan('hall-a').look, undefined, 'other plans are unchanged'); assert.equal(plan('upstairs').templateId, undefined);
+    // Public page: Hall B is drawn with the template's floor colour, Hall A is not.
+    await evaluate(`${session}.logout())`);
+    await navigateDocument('Page.navigate', { url: `${origin}/?templates=1#cafe-${id}` });
+    await waitFor(`document.querySelectorAll('.lp-plans [data-lp-plan]').length === 3 && !!document.querySelector('#planWrap canvas')`, 200);
+    const share = `(() => { const cv = document.querySelector('#planWrap canvas'), x = cv.getContext('2d'), d = x.getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let i = 0; i < d.length; i += 16) if (Math.abs(d[i] - 0x9F) + Math.abs(d[i + 1] - 0xD3) + Math.abs(d[i + 2] - 0xE8) < 12) n++; return n / (d.length / 16); })()`;
+    await click('[data-lp-plan="hall-a"]'); await delay(400);
+    const hallA = await evaluate(share);
+    await click('[data-lp-plan="hall-b"]'); await delay(400);
+    const hallB = await evaluate(share);
+    assert.ok(hallB > 0.2 && hallA < 0.02, `floor colour share: Hall B ${hallB}, Hall A ${hallA}`);
+    await evaluate(`document.querySelector('.plan-card').scrollIntoView()`);
+    await shot('templates-public-hall-b');
+    // Deleting the template leaves the café as saved.
+    await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+    await go('#home'); await go('#admin?tab=templates');
+    await waitFor(`!!document.querySelector('[data-tpl-id="artistic-warm"] [data-tpl-act="delete"]')`, 200);
+    await evaluate(`window.confirm = () => true`); await click('[data-tpl-id="artistic-warm"] [data-tpl-act="delete"]');
+    await waitFor(`!document.querySelector('[data-tpl-id="artistic-warm"]')`);
+    assert.equal((await pageFetch('/api/v1/templates')).templates.some(t => t.id === 'artistic-warm'), false);
+    assert.deepEqual((await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization.layout, saved);
+    await evaluate(`${session}.logout())`);
+  });
+
   await check('browser console has no uncaught errors', async () => {
     const errors = events.filter(e => e.method === 'Runtime.exceptionThrown').map(e => e.params.exceptionDetails.exception?.description || e.params.exceptionDetails.text);
     assert.deepEqual(errors, []);

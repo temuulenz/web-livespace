@@ -2018,3 +2018,24 @@ html.rm .ml-you-pulse {
 /* Each link reserves the width of its own bold text (hidden, zero height), so switching routes keeps every link in place. */
 .hd .nav a[data-label] { display: inline-flex; flex-direction: column; align-items: center }
 .hd .nav a[data-label]::before { content: attr(data-label); font-weight: 800; height: 0; overflow: hidden; visibility: hidden; pointer-events: none }
+
+/* ---------- admin: floor-plan template library (js/features/admin-dashboard/template-*.js) ---------- */
+.tpl-lib .card-h { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px }
+.tpl-new { display: flex; flex-wrap: wrap; align-items: end; gap: 8px }
+.tpl-new label { display: grid; gap: 3px; font-size: 12px; font-weight: 700 }
+.tpl-new select, .tpl-form input:not([type=checkbox]):not([type=color]), .tpl-form select, .lp-tpl select { min-height: 36px; max-width: 100%; padding: 6px 10px; border: 1px solid var(--line2); border-radius: 10px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px }
+.tpl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 12px; margin-top: 10px }
+.tpl-card { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); min-width: 0 }
+.tpl-preview { pointer-events: none; border-radius: 12px; overflow: hidden }
+.tpl-meta { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere }
+.tpl-meta small { font-size: 12px }
+.tpl-meta .badge { justify-self: start }
+.tpl-swatch { display: flex; gap: 4px }
+.tpl-swatch i { width: 18px; height: 18px; border-radius: 6px; border: 1px solid var(--line2) }
+.tpl-actions { display: flex; flex-wrap: wrap; gap: 6px }
+.tpl-source:empty { display: none }
+.tpl-edit { margin-top: 14px }
+.tpl-form { display: flex; flex-wrap: wrap; align-items: end; gap: 10px 14px; margin-bottom: 8px }
+.tpl-form > label:not(.le-color):not(.le-check) { display: grid; gap: 3px; font-size: 12px; font-weight: 700; color: var(--ink2); flex: 1 1 160px; max-width: 260px }
+.tpl-msg[hidden] { display: none }
+@media (max-width: 560px) { .tpl-form > label:not(.le-color):not(.le-check) { max-width: none } }
