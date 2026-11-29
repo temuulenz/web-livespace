@@ -1,0 +1,14 @@
+{
+  "name": "livespace-r2-integration",
+  "account_id": "9e5256db4932b2064ca5982039f4e121",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "images": {"binding":"IMAGES"},
+  "r2_buckets": [{"binding":"MEDIA_BUCKET","bucket_name":"livespace-media"}],
+  "durable_objects": {"bindings":[{"name":"TEST_BACKEND","class_name":"MediaTestBackend"}]},
+  "migrations": [{"tag":"test-v1","new_sqlite_classes":["MediaTestBackend"]}],
+  "observability": {"enabled":true}
+}
