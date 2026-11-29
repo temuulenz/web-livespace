@@ -9,12 +9,13 @@ const types = {
 };
 export function createMenuService({sql:storage,fail,id,clock=()=>new Date().toISOString()}) {
  const sql={...storage,batch:async entries=>{try{return await storage.batch(entries);}catch(e){businessSqlError(e,fail);}}};
- const commit=(cafe,user,entries)=>authorizedBatch(sql,fail,user,cafe,'owner',entries);
+ // The café's owner or an administrator maintains the menu (scope 'manage').
+ const commit=(cafe,user,entries)=>authorizedBatch(sql,fail,user,cafe,'manage',entries);
  const invalid=message=>fail(422,'validation_failed',message);
  async function cafe(cafeId,user,publicOnly=false) {
   if(!publicOnly){if(!user)fail(401,'unauthorized','Sign in required');if(!['owner','admin'].includes(user.role))fail(403,'forbidden','Owner role required');}
   const row=await sql.first('SELECT id,owner_id,status FROM cafes WHERE id=?',cafeId);
-  if(!row || (publicOnly?row.status!=='active':row.owner_id!==user.id))fail(404,'not_found','Cafe not found');
+  if(!row || (publicOnly?row.status!=='active':row.owner_id!==user.id && user.role!=='admin'))fail(404,'not_found','Cafe not found');
  }
  function spec(kind){if(!types[kind])fail(404,'not_found','Unknown menu entity');return types[kind];}
  function validate(kind,input,old) {

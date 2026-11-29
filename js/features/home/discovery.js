@@ -1,7 +1,7 @@
 import { escapeHTML, mount } from '../../../framework/index.js';
 import { $, $$ } from '../../dom.js';
 import { I } from '../../icons.js';
-import { Prefs, favs } from '../../state.js';
+import { Prefs, F, favs } from '../../state.js';
 import { createTour } from './tour.js';
 import { nearbyHTML, mountNearby, distanceMetres } from './nearby.js';
 import { platform, loadCatalogue } from '../../services/platform.js';
@@ -42,14 +42,18 @@ const demoDescriptions = {
   promo: 'Хямдрал, багцын жишээг үзээрэй.',
   seats: 'Сул суудлын жишээ мэдээллийг үзээрэй.'
 };
+// The four purposes under the search: the same filter as the café list and the map (F.purpose).
+const PURPOSES = [['Сурах', I.book], ['Ажиллах', I.laptop], ['Найзуудтай', I.people], ['Тухтай', I.sofa]];
 const heart = c => `<button type="button" class="heart dis-heart" data-fav="${escapeHTML(c.id)}" aria-pressed="${favs.has(c.id)}" aria-label="${escapeHTML(c.name)} хадгалах">${I.heart}</button>`;
 
 /* ---------- Онцлох кафе: картын овоо (card stack) ----------
-   The front card is the current category's first café; the next two categories of the cycle
-   lie behind it (photos only). Live values come only from the café record: anything unknown
+   Stories: the front card shows one café at a time. Autoplay, the arrows and swipes go through up to
+   STORY cafés of the current category, then on to the next category, like stories; a café that is
+   already on screen is not shown twice in a row. The next two cafés lie behind it (photos only). Live values come only from the café record: anything unknown
    is hidden, demo values keep their «ДЕМО» label. */
 const LEVELS = { free: 'Сул', mid: 'Дунд', full: 'Дүүрэн' };
 const KIND_LABEL = { live: 'ШУУД', test: 'ТУРШИЛТ', demo: 'ДЕМО' };
+const STORY = 5;
 const distanceText = m => m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} м` : `${(m / 1000).toFixed(1)} км`;
 // A real uploaded café photo (https:// or this site's /…) when the record has one; otherwise the category artwork.
 const photoUrl = cafe => {
@@ -90,8 +94,8 @@ export function discoveryHTML({ query, filterCount }) {
           <div class="dis-query"><span aria-hidden="true">${I.search}</span><input id="hq" type="search" name="q" aria-label="Кафе хайх" maxlength="120" value="${escapeHTML(query)}" placeholder="Кафе хайх…"><button type="submit" aria-label="Хайх"><span aria-hidden="true">${I.search}</span></button></div>
           ${settings(filterCount)}
         </form>
-        <div class="dis-chips" role="group" aria-label="Саналын ангилал">
-          ${categories.map(category => `<button type="button" data-dis-category="${category.key}" aria-pressed="false">${category.icon}<span>${category.key === 'near' ? 'Танд' : category.label}</span></button>`).join('')}
+        <div class="dis-chips" role="group" aria-label="Зорилгоор шүүх">
+          ${PURPOSES.map(([purpose, icon]) => `<button type="button" data-dis-purpose="${purpose}" aria-pressed="${F.purpose.has(purpose)}">${icon}<span>${purpose}</span></button>`).join('')}
         </div>
       </div>
       <div class="dis-showcase dis-stack" aria-label="Онцлох кафе" aria-roledescription="карусель">
@@ -165,12 +169,25 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
   let current = categories[0], requestVersion = 0, paused = false, hover = false;
   let tour = null, touching = null, visible = true, busy = false, afterInteraction = 0, renderedKey = '';
   let here = null, going = null, direction = 1, drag = null, dragged = false, stackKey = '';
+  let pick = 0; // which café of the current category is on the front card
   const stage = el('.dis-sc-stage'), front = el('.dis-sc-front');
   const demoMode = () => cafes.length > 0 && cafes.every(isDemoCafe);
   const entryList = category => recommendationEntries(cafes.filter(matches), category, evidence, {
     staleAfterSec: platform.config.stale_after_sec ?? 900, demo: demoMode()
   });
   const cycle = () => categories.filter(c => c.key === 'near' || entryList(c).length);
+  // The story order: up to STORY cafés per category, category after category, never the same café twice in a row.
+  const units = () => {
+    const list = [];
+    for (const category of cycle()) for (const [index, entry] of entryList(category).slice(0, STORY).entries()) {
+      if (list.length && list[list.length - 1].cafe.id === entry.cafe.id) continue;
+      list.push({ category, pick: index, cafe: entry.cafe });
+    }
+    if (list.length > 1 && list[0].cafe.id === list[list.length - 1].cafe.id) list.pop();
+    return list;
+  };
+  const position = list => Math.max(0, list.findIndex(unit => unit.category === current && unit.pick === pick));
+  const shown = () => { const rows = entryList(current); return rows[pick] || rows[0]; };
   const dataOptions = { signal, timeout: 4500, retry: 0 };
 
   function loadRating(cafe) {
@@ -191,10 +208,11 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
   function render({ manual = false, notice = '' } = {}) {
     updateFilterUI(root);
     const rows = entryList(current);
+    if (pick >= Math.min(rows.length, STORY)) pick = 0;
     const available = cycle();
     const error = platform.catalogueStatus === 'error' && !cafes.length;
-    const [first, ...additional] = rows;
-    const artwork = el('.dis-art'), artKey = current.key + ':' + photoUrl(first?.cafe);
+    const first = rows[pick], additional = rows.filter((_, index) => index !== pick);
+    const artwork = el('.dis-art'), artKey = current.key + ':' + pick + ':' + photoUrl(first?.cafe);
     if (artwork.dataset.category !== artKey) {
       artwork.innerHTML = photoHTML(first?.cafe, current) + (photoUrl(first?.cafe) ? '' : artworkLabel);
       artwork.dataset.category = artKey;
@@ -228,6 +246,7 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
       if (matchMedia('(min-width: 821px)').matches) displayed.forEach(({ cafe }) => loadRating(cafe));
     }
     el('.dis-status').textContent = notice;
+    $$('[data-dis-purpose]', root).forEach(button => button.setAttribute('aria-pressed', F.purpose.has(button.dataset.disPurpose)));
     $$('[data-dis-category]', root).forEach(button => {
       const category = find(button.dataset.disCategory);
       button.setAttribute('aria-pressed', category === current);
@@ -238,23 +257,24 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
       button.hidden = !available.includes(category);
       button.setAttribute('aria-current', category === current);
     });
-    $$('[data-dis-step],[data-dis-pause]', root).forEach(button => { button.hidden = available.length < 2 });
+    const stories = units().length;
+    $$('[data-dis-step],[data-dis-pause]', root).forEach(button => { button.hidden = stories < 2 });
     root.classList.toggle('dis-no-motion', Prefs.reduced || motion.matches);
     renderStack(available, rows);
     updateLive(first?.cafe);
   }
 
-  // Back cards (the next two entries of the cycle) and the thumbnails, rebuilt only when the cycle changes.
+  // Back cards (the next two cafés of the story) and the category thumbnails, rebuilt only when they change.
   function renderStack(available, rows) {
-    const index = Math.max(0, available.indexOf(current));
-    const at = n => available[(index + n) % available.length];
+    const list = units(), index = position(list);
+    const at = n => list[(index + n) % list.length];
     const firstOf = category => category === current ? rows[0]?.cafe : entryList(category)[0]?.cafe;
-    const behind = available.length > 2 ? [at(2), at(1)] : available.length > 1 ? [at(1)] : [];
-    const key = JSON.stringify([available.map(c => c.key + ':' + (firstOf(c)?.id || '')), current.key]);
+    const behind = list.length > 2 ? [at(2), at(1)] : list.length > 1 ? [at(1)] : [];
+    const key = JSON.stringify([available.map(c => c.key + ':' + (firstOf(c)?.id || '')), current.key + ':' + pick, behind.map(unit => unit.cafe.id)]);
     if (key === stackKey) return;
-    const changed = stackKey && JSON.parse(stackKey)[1] !== current.key;
+    const changed = stackKey && JSON.parse(stackKey)[1] !== current.key + ':' + pick;
     stackKey = key;
-    el('.dis-sc-back').innerHTML = behind.map((category, i) => `<div class="dis-sc-card-back k${behind.length - i + 1}">${photoHTML(firstOf(category), category)}</div>`).join('');
+    el('.dis-sc-back').innerHTML = behind.map((unit, i) => `<div class="dis-sc-card-back k${behind.length - i + 1}">${photoHTML(unit.cafe, unit.category)}</div>`).join('');
     el('.dis-sc-list').innerHTML = available.length > 1 ? available.map(category => {
       const cafe = firstOf(category), src = photoUrl(cafe) || asset(exampleArt[category.key][0]);
       return `<button type="button" data-dis-thumb="${category.key}" aria-pressed="${category === current}" aria-label="${escapeHTML(category.label + (cafe ? ': ' + cafe.name : ''))}"><img src="${escapeHTML(src)}" alt="" width="38" height="38" loading="lazy" decoding="async"></button>`;
@@ -356,7 +376,7 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     }
     busy = false;
     const hasEntries = category.key === 'near' || entryList(category).length > 0;
-    current = hasEntries ? category : categories[0];
+    current = hasEntries ? category : categories[0]; pick = 0;
     const notice = [
       result.failures ? 'Зарим кафены мэдээлэл ачаалагдсангүй.' : '',
       !hasEntries ? `«${category.label}» ангилалд баталгаатай санал олдсонгүй.` : '',
@@ -373,14 +393,16 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     onCategory(category, ids);
   }
 
+  // The next or previous story: the next café of this category, then the next category.
   function step(towards, manual = false) {
     direction = towards;
-    const available = cycle(), index = Math.max(0, available.indexOf(current));
-    if (available.length < 2) return;
-    const category = available[(index + towards + available.length) % available.length];
+    const list = units();
+    if (list.length < 2) return;
+    const unit = list[(position(list) + towards + list.length) % list.length];
     if (manual) { requestVersion++; busy = false; afterInteraction = Date.now() }
-    current = category;
+    current = unit.category; pick = unit.pick;
     render({ manual });
+    showProgress(0);
   }
 
   on(root, 'click', async event => {
@@ -397,10 +419,18 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
       button.setAttribute('aria-label', paused ? 'Автомат солилтыг үргэлжлүүлэх' : 'Автомат солилтыг зогсоох');
     }
     if (button.dataset.disCategory) { openCategoryMap(find(button.dataset.disCategory)); return }
+    // A purpose narrows the whole home page (stories, nearby cafés) and the café list and map.
+    if (button.dataset.disPurpose) {
+      const purpose = button.dataset.disPurpose;
+      F.purpose.has(purpose) ? F.purpose.delete(purpose) : F.purpose.add(purpose);
+      requestVersion++; busy = false; afterInteraction = Date.now(); pick = 0;
+      updateFilterUI(root); refresh();
+      return;
+    }
     const category = button.dataset.disDot || button.dataset.disThumb;
     if (category) { direction = 1; select(find(category)); }
     if (button.hasAttribute('data-dis-go')) {
-      const cafe = entryList(current)[0]?.cafe;
+      const cafe = shown()?.cafe;
       if (cafe) startGoing(cafe).catch(() => toast('«Очих»-ыг нээж чадсангүй. Дахин оролдоно уу.'));
     }
     if (button.hasAttribute('data-dis-retry')) {
@@ -464,7 +494,7 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
       navigator.geolocation.getCurrentPosition(pos => {
         if (signal.aborted) return;
         here = [pos.coords.longitude, pos.coords.latitude];
-        updateLive(entryList(current)[0]?.cafe);
+        updateLive(shown()?.cafe);
       }, () => { }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
     }).catch(() => { });
   }
@@ -473,7 +503,7 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
   on(motion, 'change', () => render());
   let next = Date.now() + 7000;
   const timer = setInterval(() => {
-    if (['promo', 'seats'].includes(current.key) && !entryList(current).length) { current = categories[0]; render() }
+    if (['promo', 'seats'].includes(current.key) && !entryList(current).length) { current = categories[0]; pick = 0; render() }
     if (paused || busy || hover || touching || drag || !visible || document.hidden || Prefs.reduced || motion.matches ||
       showcase.contains(document.activeElement) || $('#modal .mdl') || tour) {
       next = Date.now() + 7000;
@@ -483,17 +513,20 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     if (Date.now() >= Math.max(next, afterInteraction + 7000)) { step(1); next = Date.now() + 7000 }
     showProgress(1 - (Math.max(next, afterInteraction + 7000) - Date.now()) / 7000);
   }, 500);
-  // Story bars: finished entries full, the active one fills while the 7 s timer runs.
+  // Story bars, one per category: finished categories full; the active one fills café by café
+  // while the 7 s timer runs for each of its cafés.
   function showProgress(part) {
     const available = cycle(), index = available.indexOf(current);
+    const mine = units().filter(unit => unit.category === current), at = Math.max(0, mine.findIndex(unit => unit.pick === pick));
+    const done = mine.length ? (at + Math.max(0, Math.min(1, part))) / mine.length : Math.max(0, Math.min(1, part));
     $$('[data-dis-dot]', root).forEach(button => {
-      const position = available.indexOf(find(button.dataset.disDot));
-      button.style.setProperty('--p', position < index ? 1 : position === index ? Math.max(0, Math.min(1, part)).toFixed(3) : 0);
+      const place = available.indexOf(find(button.dataset.disDot));
+      button.style.setProperty('--p', place < index ? 1 : place === index ? done.toFixed(3) : 0);
     });
   }
-  const nearby = mountNearby(el('.dis-near'), { cafes, cardHTML });
+  const nearby = mountNearby(el('.dis-near'), { cafes, cardHTML, filter: matches });
   function refresh() {
-    if (current.key !== 'near' && !entryList(current).length) current = categories[0];
+    if (current.key !== 'near' && !entryList(current).length) { current = categories[0]; pick = 0; }
     render();
     nearby.refresh();
   }

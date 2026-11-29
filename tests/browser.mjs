@@ -72,32 +72,58 @@ try {
       const href = document.querySelector('.dis-details').hash;
       return { href, y: searchElement.getBoundingClientRect().y };
     })()`);
-    assert.ok(await evaluate(`(() => {
-      const buttons = [...document.querySelectorAll('.dis-chips button')];
-      return buttons.length === 5 && buttons.every(button => button.offsetWidth > 0) &&
-        new Set(buttons.map(button => button.offsetTop)).size === 1;
-    })()`));
+    // Under the search: only the four purposes.
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.dis-chips button')].map(b => b.textContent.trim())`), ['Сурах', 'Ажиллах', 'Найзуудтай', 'Тухтай']);
+    assert.equal(await evaluate(`(() => { const buttons = [...document.querySelectorAll('.dis-chips button')]; return buttons.every(b => b.offsetWidth > 0) && new Set(buttons.map(b => b.offsetTop)).size === 1; })()`), true, 'one line');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-near [data-near-purpose], .dis-near [data-near-show]').length`), 0, 'the nearby section has no buttons of its own');
     assert.ok(await evaluate(`document.querySelectorAll('.dis-card').length > 0 && document.querySelectorAll('.dis-card').length <= 4`));
     assert.equal(await evaluate(`document.querySelector('.dis-map').hash`), '#explore');
     assert.match(await evaluate(`document.querySelector('.dis-art img').currentSrc`), /cafe-dessert\.webp$/);
     assert.equal(await evaluate(`document.querySelectorAll('#miniMap,.dis-window .mk').length`), 0);
     assert.equal(await evaluate(`document.querySelectorAll('[data-dis-dot]:not([hidden])').length`), 5);
+    // Stories: the arrow shows the next café of the same category; after five cafés the next category follows.
+    const story = () => evaluate(`[document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot, document.querySelector('.dis-details').hash]`);
+    const seen = [await story()];
+    for (let n = 0; n < 4; n++) { await click('[data-dis-step="1"]'); seen.push(await story()); }
+    assert.deepEqual(seen.map(([category]) => category), ['near', 'near', 'near', 'near', 'near']);
+    assert.equal(new Set(seen.map(([, cafe]) => cafe)).size, 5, 'five different cafés, one after another');
+    assert.ok(await evaluate(`Number(getComputedStyle(document.querySelector('[data-dis-dot="near"]')).getPropertyValue('--p')) >= 0.8`), 'the category bar fills café by café');
     await click('[data-dis-step="1"]');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'dessert');
+    assert.notEqual((await story())[1], seen[4][1], 'the next category does not repeat the café on screen');
+    await click('[data-dis-dot="near"]'); await click('[data-dis-dot="dessert"]');
     assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'dessert');
     assert.match(await evaluate(`document.querySelector('.dis-feature p').textContent`), /^Жишээ ·/);
     await waitFor(`document.querySelector('.dis-art img').currentSrc.endsWith('/cafe-bakery-desktop.webp') && document.querySelector('.dis-art img').naturalWidth > 0`);
-    await click('[data-dis-step="1"]');
+    await click('[data-dis-dot="work"]');
     assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'work');
     assert.match(await evaluate(`document.querySelector('.dis-copy-panel[data-active] h1').textContent`), /Ажиллахад/);
     assert.ok(await evaluate(`document.querySelector('#hq') === window.searchElement`));
     assert.equal(await evaluate(`window.searchElement.getBoundingClientRect().y`), before.y);
     const grouping = await evaluate(`import('/js/cafes.js').then(m => [...document.querySelectorAll('.dis-details,.dis-card a')].every(a => m.byId(a.hash.slice(6)).tags.includes('Ажиллах')))`);
     assert.equal(grouping, true);
+    await click('[data-dis-dot="near"]');
+    assert.equal(await evaluate(`document.querySelector('.dis-details').hash`), before.href);
+    // Back from the first café of a category goes to the last story of the previous one.
     await click('[data-dis-step="-1"]');
-    await click('[data-dis-step="-1"]');
+    assert.notEqual(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'near');
+    await click('[data-dis-step="1"]');
     assert.equal(await evaluate(`document.querySelector('.dis-details').hash`), before.href);
     await click('.dis-details');
     await waitFor(`location.hash === ${JSON.stringify(before.href)} && !!document.querySelector('.cd')`);
+  });
+  await check('the four purposes under the search filter the stories and the nearby cafés, and toggle off again', async () => {
+    await navigate('#home');
+    const shown = () => evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); const ids = [...document.querySelectorAll('.dis-details, .dis-card a, .dis-near-cards a[href^="#cafe-"]')].map(a => decodeURIComponent(a.hash.slice(6))); return ids.map(id => byId(id)?.tags || []); })()`);
+    await click('[data-dis-purpose="Сурах"]');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-purpose="Сурах"]').getAttribute('aria-pressed')`), 'true');
+    const study = await shown();
+    assert.ok(study.length > 0 && study.every(tags => tags.includes('Сурах')), JSON.stringify(study));
+    await click('[data-dis-purpose="Найзуудтай"]');
+    assert.ok((await shown()).every(tags => tags.includes('Сурах') && tags.includes('Найзуудтай')));
+    await click('[data-dis-purpose="Сурах"]'); await click('[data-dis-purpose="Найзуудтай"]');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-chips [aria-pressed="true"]').length`), 0);
+    assert.ok((await shown()).some(tags => !tags.includes('Сурах')), 'all cafés again');
   });
   await check('card-stack showcase: front + two back cards, thumbnails select entries, unknown live chips stay hidden, live values update in place', async () => {
     await navigate('#home');
@@ -578,21 +604,14 @@ try {
   await check('mobile carousel swipes and keyboard dialogs preserve the page', async () => {
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 660, deviceScaleFactor: 1, mobile: true });
     await navigate('#home');
-    assert.ok(await evaluate(`(() => {
-      const row = document.querySelector('.dis-chips');
-      const buttons = [...row.querySelectorAll('button')];
-      row.scrollLeft = 60;
-      const scrolls = row.scrollLeft > 0;
-      row.scrollLeft = 0;
-      return buttons.length === 5 && row.scrollWidth > row.clientWidth && scrolls &&
-        new Set(buttons.map(button => button.offsetTop)).size === 1;
-    })()`));
+    assert.equal(await evaluate(`(() => { const row = document.querySelector('.dis-chips'), buttons = [...row.querySelectorAll('button')]; return buttons.length === 4 && new Set(buttons.map(b => b.offsetTop)).size === 1 && document.documentElement.scrollWidth <= innerWidth; })()`), true, 'four purposes on one line, no page scroll');
+    const swiped = await evaluate(`document.querySelector('.dis-details').hash`);
     const y = await evaluate(`Math.round(document.querySelector('.dis-art').getBoundingClientRect().top + 66)`);
     await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 280, y }] });
     await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 160, y }] });
     await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await waitFor(`document.querySelector('[data-dis-dot="dessert"]').getAttribute('aria-current') === 'true'`);
-    await waitFor(`document.querySelector('.dis-art img').currentSrc.endsWith('/cafe-pastry-cartoon.webp') && document.querySelector('.dis-art img').naturalWidth > 0`);
+    // A swipe shows the next story: another café of the same category.
+    await waitFor(`document.querySelector('.dis-details').hash !== ${JSON.stringify(swiped)} && document.querySelector('[data-dis-dot="near"]').getAttribute('aria-current') === 'true'`);
     const filterOffset = await evaluate(`(() => {
       const button = document.querySelector('#hs .dis-filter').getBoundingClientRect();
       const icon = document.querySelector('#hs .dis-filter svg').getBoundingClientRect();
