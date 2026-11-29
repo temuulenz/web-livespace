@@ -87,3 +87,35 @@ Frontend одоо зураглалд чөлөөт объект (`layout.items`),
 | 8 | **Зураглал тус бүрийн мэдрэгч.** Төхөөрөмжийг (`devices`) кафены аль зураглалд (`plan_id`) байгаагаар нь холбож, хэмжилтийг зураглалаар нь гаргах. | Одоо хүний тоо зөвхөн кафены түвшинд байгаа. Зураглал дотор кафены тоог суудлын тоогоор хувааж дүрсэлдэг бөгөөд үүнийг «Нийт кафены хэмжилтээр» гэж бичдэг. Бодит хуваарилалт хийгээгүй. |
 | 9 | `PUT /admin/cafes/:id/visualization`: `layout` ирсэн ч `sanitizeLayout` `null` буцаасан бол **үргэлж 400** буцаах. | Одоо 400 зөвхөн «Бэлэн» төлөвт гардаг. «Бэлтгэж байна» төлөвт буруу `layout` ирвэл хадгалсан зураглалыг `null` болгоно. Энэ нь өмнө нь ч ийм байсан. Админ засагч буруу өгөгдөл илгээдэггүй. |
 | 10 | Зураглалын хүсэлтийн хэмжээний хязгаарыг (одоо Node ба Worker дээр 64 KB) 256 KB болгох. | 6 том зураглал (тус бүр 300 объект) 64 KB-аас давж магадгүй. Туршилтын кафены 3 зураглал 2.9 KB, Sunny Day-ийн дизайн 5 KB орчим байна. |
+
+## 6. Зураглалын загварын сан (Cloudflare KV) — хийгдсэн
+
+Админ «Загварын сан»-аас загвар нэмж, засаж, хуулж, устгах боломжтой болсон. Загварыг Cloudflare KV
+(`TEMPLATES` binding) эсвэл локал Node сервер дээр `data/templates.json` файлд хадгална. Суурь «Минимал»,
+«Артистик» загварууд `layouts.js`-д хэвээр үлдэж, KV байхгүй, хоосон эсвэл алдаатай үед нөөц болно.
+
+Backend-ийн өөрчлөлт:
+- **Шинэ модуль, route:**
+  - `server/services/templates.mjs`: хадгалах модуль. Нэг модуль, KV эсвэл файл гэсэн хоёр backend-тэй.
+  - `server/routes/templates.mjs` (Node) ба `cloudflare/templates.mjs` (Worker): ижил хариутай route-ууд.
+  - `js/simulation/template-sanitize.js`: шалгах дүрэм.
+- **Одоо байгаа файлд жижиг холболт:**
+  - `server/app.mjs`: route бүртгэл, 2 мөр.
+  - `cloudflare/worker.mjs`: route холболт, 3 мөр.
+  - `server/services/visualization.mjs`: заавал биш `templateId` (≤ 40 тэмдэгт) хадгалах. Хуучин өгөгдлийн үр дүн яг ижил.
+- **Хүрээгүй зүйлс:** auth, session, D1/SQLite схем, migration, мэдрэгч, WebSocket/SSE, Durable Objects,
+  `package.json`.
+
+KV namespace-ийг орчин бүрт тусад нь тохируулна:
+
+| Орчин | Тохиргоо | `TEMPLATES` namespace |
+|---|---|---|
+| Локал хөгжүүлэлт, тест | `wrangler.dev.jsonc` (хөгжүүлэгчийн аккаунт `6888b98e…`, worker `livespace-dev`) | `802c68b8a7d64f11a5d7257e8da3b5a7`. `--local` үед зөвхөн `.wrangler/` доторх локал хуулбар хэрэглэгдэнэ |
+| `npm run test:cloudflare` | `wrangler.jsonc` + локал stub (`unstable_dev({ kv })`) | бодит ID ашиглахгүй |
+| Production | `wrangler.jsonc` (аккаунт `9e5256db…`) | **одоогоор байхгүй**. Binding нэмээгүй тул зөвхөн суурь загвар харагдана, бичих хүсэлт 503 буцаана |
+| Recovery | `wrangler.recovery.jsonc`, `wrangler.phase72-recovery.jsonc` | өөрчлөөгүй |
+
+| # | Хүсэлт | Яагаад |
+|---|---|---|
+| 11 | **Production аккаунтад (`9e5256db…`) `TEMPLATES` namespace үүсгэх** (`npx wrangler kv namespace create TEMPLATES`). Гарсан ID-г `wrangler.jsonc`-ийн `kv_namespaces`-д нэмэх. | Worker зөвхөн өөрийн аккаунтын KV-г холбож чадна. Хөгжүүлэлтийн namespace (`802c68b8…`) өөр аккаунтад байгаа тул production-д ашиглах боломжгүй. |
+| 12 | Хэрэв `wrangler.phase72-recovery.jsonc` нь ижил route-уудыг deploy хийдэг хэвээр бол түүнд ямар ID өгөхийг шийдэх. | Энэ PR recovery тохиргоонд хүрээгүй. |
