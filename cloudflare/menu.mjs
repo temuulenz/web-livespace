@@ -4,7 +4,6 @@ import {businessSqlError} from '../shared/business/sql-errors.mjs';
 import {createMenuMedia} from '../shared/business/menu-media.mjs';
 import {mutateMenuMedia,readMenuMedia} from './r2-menu-media.mjs';
 import {assertWritable,IMAGE_JSON_LIMIT,ownerScope,r2Enabled} from './r2-media.mjs';
-import {mediaResponse} from './media.mjs';
 import {createMenuService} from '../shared/business/menu.mjs';
 import {first,all,batch,fail,id,body,json,session} from './core.mjs';
 const services=new WeakMap();
@@ -33,7 +32,7 @@ export async function menuRoute(req,env,limit,ctx) {
   if(owner==='admin/') fail(404,'not_found','Image not found');
   const media=createMenuMedia({sql,menu,id,fail,storage:createMenuStorage(env)});
   const user=owner?await session(env.DB,req):null;
-  if(req.method==='GET'){const {image,body:value}=await media.read(cafe,entity,user,!owner);return mediaResponse(req,{mime:image.mime,visibility:'private'},{body:value,etag:'"'+image.sha256+'"'});}
+  if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,!owner);
   if(owner&&['PUT','DELETE'].includes(req.method)){assertWritable(env);return json({item:await media[req.method==='PUT'?'replace':'remove'](cafe,entity,await body(req,1450000),user)});}
   fail(405,'method_not_allowed','Method not allowed');
  }

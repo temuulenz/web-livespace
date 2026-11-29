@@ -160,7 +160,7 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
   }
   let bytes;
   if(!r2Enabled(env)) {
-   if(await first(db,'SELECT photo_id FROM photo_bytes WHERE photo_id=?',photoId)) bytes=await readLegacyPhoto(db,photoId);
+   if(await first(db,'SELECT photo_id FROM photo_bytes WHERE photo_id=?',photoId)) bytes=await readLegacyPhoto(db,photoId,photo);
    else if(!photo.object_key) fail(404,'not_found','Photo not found');
   }
   if(!bytes) {

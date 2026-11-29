@@ -16,6 +16,7 @@ import {decodeImage,inspectImage} from '../shared/image-validation.mjs';
 import {run,first,error,sha,session} from '../cloudflare/core.mjs';
 import {menuRoute} from '../cloudflare/menu.mjs';
 import {partner} from '../cloudflare/partner.mjs';
+import {historicalCafeMediaRoute} from '../cloudflare/historical-cafe-media.mjs';
 import {cafeMediaRoute} from '../cloudflare/cafe-media.mjs';
 import {mediaAdminRoute} from '../cloudflare/media-admin.mjs';
 import {stageObject,discardStage,mediaKey} from '../cloudflare/r2-media.mjs';
@@ -57,6 +58,7 @@ async function request(path,method='GET',input,actor,override=env,headers={}) {
     if(menu) return menu;
     const user=await session(override.DB,req);
     return await mediaAdminRoute(req,override,user,limit)
+      || await historicalCafeMediaRoute(req,override,user,ctx)
       || await cafeMediaRoute(req,override,user,ctx,limit)
       || await partner(req,override.DB,user,null,limit,override)
       || new Response(null,{status:404});
@@ -209,6 +211,29 @@ test('upload backpressure rejects before reading and releases after failures',as
   await assert.rejects(withMediaUpload(large,()=>readMediaUpload(large,4)),{status:413});
 });
 
+test('bounded upload parser decodes chunk-split fields into one arena and rejects bad input',async()=>{
+  const split=async text=>{
+    const bytes=Buffer.from(text);
+    let position=0;
+    const stream=new ReadableStream({pull(controller){
+      if(position===bytes.length) controller.close();
+      else controller.enqueue(bytes.subarray(position,position+=1));
+    }});
+    return readMediaUpload(new Request('https://local.example/photo',{
+      method:'PUT',duplex:'half',headers:{'Content-Type':'application/json'},body:stream
+    }),20000);
+  };
+  const text=JSON.stringify({name:'Монгол',nested:{image:'unchanged'},photos:[image(),image(png,'image/png')]});
+  const read=await split(text.replace('"photos":','"ph\\u006ftos":').replace('image/jpeg','image\\/jpeg'));
+  assert.equal(read.name,'Монгол');
+  assert.equal(read.nested.image,'unchanged');
+  assert.deepEqual(read.photos.map(x=>x.buffer),[jpeg,png]);
+  assert.equal(read.photos[0].buffer.buffer,read.photos[1].buffer.buffer);
+  await assert.rejects(split('{"image":"data:image/png;base64,AB=="}'),{status:422});
+  await assert.rejects(split('{"image":"data:image/png;base64,AAA='),{status:400});
+  await assert.rejects(split(`{"image":"${image()}","image":"${image()}"}`),{status:400});
+});
+
 test('WebP sanitizer removes EXIF and XMP chunks and their feature flags',async()=>{
   const webp=await sharp(png).webp().toBuffer();
   const header=Buffer.from(webp.subarray(0,12));
@@ -348,6 +373,16 @@ test('migration dry-run, copy, resume, verify and cleanup preserve legacy refere
   },'owner',legacy),201);
   const item=await first(db,"SELECT version FROM menu_items WHERE id='product'");
   await data(await request(menu,'PUT',{version:item.version,image:image()},'owner',legacy));
+  const legacyMenu=await request(publicMenu,'GET',null,null,legacy);
+  assert.equal(legacyMenu.status,200);
+  assert.equal(legacyMenu.headers.get('content-length'),String(jpeg.length));
+  assert.deepEqual(Buffer.from(await legacyMenu.arrayBuffer()),jpeg);
+  const mismatch=await request(publicMenu,'GET',null,null,legacy,{'if-none-match':'"other"'});
+  assert.equal(mismatch.status,200);
+  assert.deepEqual(Buffer.from(await mismatch.arrayBuffer()),jpeg);
+  const matched=await request(publicMenu,'GET',null,null,legacy,{'if-none-match':legacyMenu.headers.get('etag')});
+  assert.equal(matched.status,304);
+  assert.equal((await matched.arrayBuffer()).byteLength,0);
   const photos=(await data(await request('/admin/media/migration?kind=photo','GET',null,'root',frozen))).rows;
   assert.equal(photos.length,3);
   const modes=async (mode,kind,id,override=frozen,confirm)=>request('/admin/media/migration','POST',{mode,kind,id,confirm},'root',override);
@@ -411,6 +446,34 @@ test('migration dry-run, copy, resume, verify and cleanup preserve legacy refere
   assert.equal((await request(privateURL,'GET',null,'owner')).status,404);
   await data(await request('/admin/media/probe','POST',{},'root'));
   assert.equal((await env.MEDIA_BUCKET.list({prefix:'_test/r2-integration/'})).objects.length,0);
+});
+
+test('historical cover keeps its public URL, order and bytes on rerun and rollback',async()=>{
+  await env.DB.exec('CREATE TABLE cafe_photos (id TEXT PRIMARY KEY,cafe_id TEXT,mime TEXT,size INTEGER,width INTEGER,height INTEGER,sha256 TEXT,position INTEGER,is_cover INTEGER,ready INTEGER,object_key TEXT,bytes BLOB,created_at TEXT)');
+  await run(env.DB,`INSERT INTO cafe_photos(id,cafe_id,mime,size,width,height,sha256,position,is_cover,ready,bytes,created_at)
+    VALUES('legacy-cover','b','image/jpeg',?,?,?,?,8,1,1,?,?)`,jpeg.length,photo.width,photo.height,sha(jpeg),jpeg,clock);
+  const frozen={...env,LS_MEDIA_MAINTENANCE:'1',LS_R2_MEDIA_ENABLED:'0'};
+  const endpoint='/cafes/b/photos/legacy-cover/file';
+  const mode=async action=>data(await request('/admin/media/migration','POST',
+     {mode:action,kind:'historical',id:'legacy-cover'},'root',frozen));
+  const checkPhase=async phase=>{
+    const list=await data(await request('/cafes/b/photos','GET',null,null,phase));
+    assert.equal(list.photos[0].position,8);
+    assert.equal(list.photos[0].is_cover,true);
+    const response=await request(endpoint,'GET',null,null,phase);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-length'),String(jpeg.length));
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()),jpeg);
+    assert.equal((await request(endpoint,'GET',null,null,phase,{'if-none-match':response.headers.get('etag')})).status,304);
+  };
+  await checkPhase(frozen);
+  assert.equal((await mode('dry-run')).status,'would_copy');
+  assert.equal((await mode('copy')).status,'copied_verified');
+  assert.equal((await mode('copy')).status,'verified');
+  assert.equal((await mode('verify')).status,'verified');
+  await checkPhase(env);
+  await checkPhase(frozen);
+  assert.equal((await request(endpoint.replace('/cafes/','/owner/cafes/'),'GET',null,null,env)).status,401);
 });
 
 test('concurrent reservations cap monthly attempts including failed retries',async()=>{

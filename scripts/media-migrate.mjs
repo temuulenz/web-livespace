@@ -46,7 +46,7 @@ async function api(path,input) {
 
 const totals={},cafeBytes=new Map();
 await appendFile(report,JSON.stringify({mode,origin:origin.origin,started_at:new Date().toISOString()})+'\n',{mode:0o600});
-for(const kind of ['photo','menu','cafe']) {
+for(const kind of ['photo','menu','historical','cafe']) {
   let after='';
   do {
     const page=await api('migration?'+new URLSearchParams({kind,after}));

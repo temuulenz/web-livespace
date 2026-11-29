@@ -12,7 +12,8 @@ async function reference(db,key) {
   return first(db,`SELECT 1 AS present FROM cafe_images WHERE object_key=?
     UNION ALL SELECT 1 FROM media_objects WHERE object_key=?
     UNION ALL SELECT 1 FROM menu_images WHERE object_key=?
-    UNION ALL SELECT 1 FROM r2_media_migration WHERE source_key=? LIMIT 1`,key,key,key,key);
+    UNION ALL SELECT 1 FROM r2_media_historical WHERE destination_key=?
+    UNION ALL SELECT 1 FROM r2_media_migration WHERE source_key=? LIMIT 1`,key,key,key,key,key);
 }
 
 async function reconcile(env,user,input) {
@@ -91,7 +92,7 @@ export async function mediaAdminRoute(req,env,user,limit) {
       const kind=url.searchParams.get('kind'),after=url.searchParams.get('after')||'';
       if(!migrationKinds.includes(kind)) fail(422,'validation_failed','Invalid image kind');
       const rows=await mediaInventory(db,kind,after);
-      return json({rows:rows.map(({object_key,sha256,...row})=>({...row,storage:!object_key?'legacy':managedKey.test(object_key)?'r2':legacyKey.test(object_key)?'old_r2':'unknown'})),
+      return json({rows:rows.map(({object_key,source_key,sha256,...row})=>({...row,storage:!object_key?'legacy':managedKey.test(object_key)?'r2':legacyKey.test(object_key)?'old_r2':'unknown'})),
         after:rows.length===50?rows.at(-1).id:null});
     }
     if(method==='POST') {

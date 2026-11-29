@@ -1,6 +1,6 @@
 import {all,batch,fail,first,now,run,sha} from './core.mjs';
 import {authorizationAssertion,authorizedBatch} from '../shared/business/write-authorization.mjs';
-import {decodeImage} from '../shared/image-validation.mjs';
+import {decodeImage,inspectImage} from '../shared/image-validation.mjs';
 import {checkRasterIntegrity} from './r2-image-validation.mjs';
 
 export const MAX_UPLOAD = 10_000_000;
@@ -28,7 +28,12 @@ export async function uploadLimit(db) {
 }
 export function decodeUpload(input,max) {
   try {
-    const photo=decodeImage(input,max);
+    let photo;
+    if(Buffer.isBuffer(input?.buffer)) {
+      const metadata=inspectImage(input.buffer,max);
+      if(metadata.mime!==input.mime) throw Error('image_type');
+      photo={...metadata,buffer:input.buffer};
+    } else photo=decodeImage(input,max);
     checkRasterIntegrity(photo.buffer,photo);
     return photo;
   }

@@ -17,22 +17,22 @@ async function reserveAttempt(db,assertions) {
 
 async function readOutput(response,maxBytes) {
   if(!response.ok || response.headers.get('content-type')!==WEBP || !response.body) throw Error('Invalid WebP response');
-  const reader=response.body.getReader(),chunks=[];
+  const reader=response.body.getReader();
+  const buffer=Buffer.allocUnsafe(maxBytes);
   let length=0;
   try {
     for(;;) {
       const {done,value}=await reader.read();
       if(done) break;
-      length+=value.byteLength;
-      if(length>maxBytes) {
+      if(length+value.byteLength>maxBytes) {
         await reader.cancel();
         throw Error('WebP response exceeds limit');
       }
-      chunks.push(value);
+      buffer.set(value,length);
+      length+=value.byteLength;
     }
   } finally {reader.releaseLock();}
-  if(chunks.length===1) return Buffer.from(chunks[0].buffer,chunks[0].byteOffset,length);
-  return Buffer.concat(chunks,length);
+  return buffer.subarray(0,length);
 }
 
 // Rebuild the RIFF container without metadata/unknown chunks. The compressed

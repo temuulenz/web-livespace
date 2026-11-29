@@ -1,8 +1,8 @@
 # Phase 12 R2 media runbook
 
-The repository deploys a Wrangler Worker named `livespace` and routes application APIs through its existing `AppBackend` Durable Object. The Node/SQLite server continues to use its local storage. D1 migration 0004 introduced private application photo blobs, 0007 added dormant optional R2 pointers, and 0009–0010 added menu image blobs, references, and limits. The audited main configuration had the R2 flag off and no bucket binding. The latest existing D1 migration was 0014.
+The repository deploys a Wrangler Worker named `livespace` and routes application APIs through its existing `AppBackend` Durable Object. The Node/SQLite server continues to use its local storage. D1 migration 0004 introduced private application photo blobs, 0007 added dormant optional R2 pointers, and 0009–0010 added menu image blobs, references, and limits. The audited main configuration had the R2 flag off and no bucket binding. The production ledger includes 0015 platform settings and 0016 historical café photos.
 
-Legacy Worker URLs include `/api/v1/files/photos/:id` for private application photos and `/api/v1/[owner/]cafes/:cafe/menu/products/:product/image` for menu images. The Owner UI includes a product version query string on its menu image URLs. The public UI uses the stable menu URL. There were no dynamic cover or gallery endpoints, cover selections, or public cafe photo records to import. Application photo IDs and positions stay private and are never treated as public cover selections. Existing static assets are outside the migration inventory.
+Legacy Worker URLs include `/api/v1/files/photos/:id` for private application photos and `/api/v1/[owner/]cafes/:cafe/menu/products/:product/image` for menu images. The Owner UI includes a product version query string on its menu image URLs. The public UI uses the stable menu URL. The production snapshot contains a historical public cover. Its compatibility routes are `/api/v1/cafes/:cafe/photos` and `/api/v1/cafes/:cafe/photos/:photo/file` plus their authorized owner read forms. Application photo IDs and positions stay private and are never treated as public cover selections. Existing static assets are outside the migration inventory.
 
 ## Binding, validation, visibility and quota
 
@@ -14,7 +14,7 @@ New R2 uploads check the JPEG, PNG or WebP container, require a matching MIME ty
 
 Migration 0018 adds thumbnail relationships and a durable, atomic budget of 4,000 attempts per UTC month. The Worker reserves one attempt before each binding call, including distinct variants and failed calls. Client retries reserve new attempts. Super Admin can see current usage via the existing media usage endpoint. Cloudflare Images Free includes 5,000 unique transformations monthly and rejects new transformations after the allowance. The application counter covers only LiveSpace upload calls. The production account’s active plan and other Images use still require dashboard verification. [Images pricing](https://developers.cloudflare.com/images/pricing/) · [Images binding](https://developers.cloudflare.com/images/optimization/binding/)
 
-The checkpoint's former 0015 migration was renamed to 0017 before deployment. Git history shows a reverted `0015_platform_settings.sql` and `0016_cafe_photos.sql`. Applying 0017 and 0018 after either local schema sequence was tested. Review the recorded production migration names before applying. If any database already records the checkpoint-only `0015_r2_media.sql`, stop and review that history before applying the renamed migration. Use fresh disposable state for local rehearsal. If the historical `cafe_photos` table exists with rows, inventory it and resolve the historical media separately before cutover. The active-branch migration inventory does not copy that reverted table.
+The checkpoint's former 0015 migration was renamed to 0017 before deployment. Git history shows a reverted `0015_platform_settings.sql` and `0016_cafe_photos.sql`. Applying 0017–0019 to the restored production schema was tested. Migration 0019 adds the historical photo-to-R2 mapping. It leaves the original metadata and binary intact. Review the recorded production migration names before applying. If any database already records the checkpoint-only `0015_r2_media.sql`, stop and review that history before applying the renamed migration. Use fresh disposable state for local rehearsal. The migration CLI inventories historical rows as a separate kind. It retains original IDs, café associations, dimensions, order and cover selection in `cafe_photos`, and records verified R2 keys in `r2_media_historical`. On a schema without the historical table, this inventory is empty. The bridge serves retained source bytes independently of the R2 mapping. The cutover reads the R2 mapping and preserves the same URLs.
 
 R2 Standard includes 10 GB-month, one million Class A and ten million Class B operations monthly. Beyond that Cloudflare publishes $0.015 per GB-month, $4.50 per million Class A and $0.36 per million Class B, with billing-unit rounding and free egress. Uploads use PUT and HEAD. A public cache miss incurs a GET. Independent migration verification reads the destination, and reconciliation listing uses Class A operations. Deletes are free under current R2 pricing. Use the R2 dashboard for account-wide operation usage, daily high-water storage and billing. The app quota only covers ledger-managed objects, so other bucket contents, out-of-band writes, test probes and other workloads still count. Also verify request and CPU headroom under Workers and D1 Free before release. [R2 pricing](https://developers.cloudflare.com/r2/pricing/) · [Workers limits](https://developers.cloudflare.com/workers/platform/limits/)
 
@@ -58,7 +58,7 @@ npm run cf:check
 
 Expect no public `r2.dev` access and no public custom domain. Use the committed binding in `wrangler.jsonc`. Check the dashboard for Workers Free, Images Free and account usage. The Wrangler config declares `IMAGES`. Confirm Free eligibility before any deployment using that configuration. Retain the existing Durable Object, KV and telemetry configuration.
 
-### 3. Apply the additive D1 migrations and deploy the bridge with media writes frozen
+### 3. Apply the additive D1 migrations 0017–0019 and deploy the bridge with media writes frozen
 
 ```bash
 npx wrangler d1 migrations apply livespace --remote
@@ -101,7 +101,7 @@ printf '%s\n' "$media_cookie" | node scripts/media-migrate.mjs verify "$media_or
   "$backup_dir/verify.jsonl" --remote-approved
 ```
 
-Each copy reserves bytes, verifies the destination against source bytes, and updates the pointer and checkpoint atomically. An interrupted run can be rerun from the start. Already-copied images are independently re-read and verified without another upload. Repeat after fixing failures and reconcile abandoned reservations with media writes frozen. Inventory must match across dry-run and verify. Investigate discrepancies before switching. If verification exits nonzero, stay on the bridge.
+Each copy reserves bytes, verifies the destination against source bytes, and updates the pointer and checkpoint atomically. An interrupted run can be rerun from the start. Already-copied images are independently re-read and verified without another upload. Repeat after fixing failures and reconcile abandoned reservations with media writes frozen. Inventory must match across dry-run and verify. The restored production rehearsal covered 20 objects and 1,231,639 bytes. Investigate any discrepancy from this baseline against a fresh frozen snapshot. Investigate discrepancies before switching. If verification exits nonzero, stay on the bridge.
 
 ```bash
 npx wrangler deploy --durable-objects-code-update-mode immediate \
@@ -140,7 +140,7 @@ Repeat API verification with an approved owner and a Super Admin. Save the relea
 
 ### Rollback
 
-Before cleanup or new media mutations, roll back to the bridge, which serves retained D1 bytes while writes remain frozen. D1 migrations 0017 and 0018 stay applied. Keep the R2 bucket and journals so a subsequent migration can resume. The pre-Phase-12 version is only a fallback if it can still resolve all old media sources.
+Before cleanup or new media mutations, roll back to the bridge, which serves retained D1 bytes while writes remain frozen. D1 migrations 0017–0019 stay applied. Keep the R2 bucket and journals so a subsequent migration can resume. The pre-Phase-12 version is only a fallback if it can still resolve all old media sources.
 
 ```bash
 npx wrangler rollback "$bridge_version" --name livespace --durable-objects-code-update-mode immediate
@@ -156,7 +156,19 @@ Requires separate approval. Confirm Workers Free, Images Free, current transform
 2. Exercise malformed and truncated images, including a valid container with corrupt compressed pixels. Confirm rejection and no stored output. Simulate a failure after the first transform and check that the old active pointer remains intact.
 3. Try one near-10 MB, high-pixel-count fixture, then a controlled concurrent pair. Capture Worker and Durable Object CPU, wall time, outcomes and budget deltas. Gate rollout on memory headroom, clean rejection under load, and verified budget behavior. Delete and verify removal of only the test-prefix objects.
 
-Step 7.1 added pre-parse backpressure, streaming UTF-8 decoding of the bounded JSON body, and narrower classification of the confirmed Images PNG decoder exception. The focused remote retest passed with one concurrent request admitted and one asked to retry. Durable Object CPU and memory samples were unavailable. Review the test scope and the conservative sizing model before rollout. [Isolated results](../tools/r2-integration/RESULTS.md)
+Step 7.1 added pre-parse backpressure and narrower classification of the confirmed Images PNG decoder exception. Step 8.1 replaces the accumulated JSON string with streaming base64 decoding into a shared, bounded allocation. The focused remote retest passed with one concurrent request admitted and one asked to retry. Durable Object CPU and memory samples were unavailable. Review the test scope and the conservative sizing model before rollout. [Isolated results](../tools/r2-integration/RESULTS.md)
+
+## Step 8.1 seeded production-snapshot rehearsal
+
+The timestamped backup remains out of Git. A disposable restored copy and local Wrangler R2 emulator completed dry-run, copy, independent checksum verification, and a repeated copy with no extra PUTs. There were 20 legacy objects (one historical café cover, four private application photos and 15 menu images), totaling 1,231,639 bytes. The migration used zero Images transformations. No legacy binary was deleted.
+
+The same one historical cover, 11 visible menu products, and all four authenticated application image URLs returned exact bytes, content type and content length in bridge, R2, and rollback mode. Conditional requests returned an empty 304 only for matching validators. Anonymous private requests returned 401. The menu bridge normalizes BLOBs through explicit hexadecimal projection, validates recorded checksums and lengths, and keeps conditional handling distinct from unconditional response bodies. The R2 cache uses a new key namespace and checks cached metadata after access and publication checks. Authenticated media never uses the shared cache.
+
+The upload parser preserves the existing JSON and data URL contract and accepts 10,000,000 decoded bytes. It replaces values with small placeholders, parses bounded metadata separately, and caps that metadata at 64 KiB and 32 levels. It decodes image strings in-place into a single arena of at most 10,001,538 bytes for the whole form. It retains no full base64 string or reconstructed JSON body. WebP output uses fixed primary and thumbnail buffers (4 MB and 1 MB) and may take one additional sanitized copy. Admission remains one media upload at a time per isolate.
+
+For sizing, the read phase holds the 10.002 MB arena, at most one accepted transport chunk up to the 13.336 MB envelope, and bounded parser/metadata state (budget 2 MB). The transform phase budgets 10.002 MB of source, up to 12 MB for a primary output, an output chunk and potential sanitization copy, up to 3 MB for thumbnail temporaries, 2 MB for metadata and up to 4 MB of R2 handoff allowance. These phase estimates are approximately 25.4 MB and 31 MB of simultaneously reachable or modeled application/handoff data. The upload-slot design leaves roughly 97 MB of the published 128 MB isolate envelope for runtime, unresolved platform buffering, garbage-collector overhead, and unrelated work. This is a planning margin rather than a proof of deployed peak usage. Oversize chunks are rejected before the parser copies them.
+
+In a standalone Node 26 benchmark using a synthetic exact-10 MB JPEG and 64 KiB transport chunks, the streamed parser benchmark, including fixture encoding and checksum validation, took about 514 ms wall and 565 ms process CPU. Sampled deltas were 28,430,336 bytes RSS, 11,839,506 bytes ArrayBuffer memory and 4,603,832 bytes JS heap used. The input producer was allocated before the baseline sample. These metrics overlap and must not be summed. They exclude production Images service and production Durable Object runtime measurements. Keep media writes frozen through the next approved migration and delivery checks before considering cutover or reopening uploads.
 
 ## Local checks
 

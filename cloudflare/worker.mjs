@@ -4,6 +4,7 @@ import {authorizedBatch} from '../shared/business/write-authorization.mjs';
 import {reviewsRoute} from './reviews.mjs';
 import {inventoryRoute} from './inventory.mjs';
 import {mediaAdminRoute} from './media-admin.mjs';
+import {historicalCafeMediaRoute} from './historical-cafe-media.mjs';
 import {cafeMediaRoute} from './cafe-media.mjs';
 import { menuRoute } from './menu.mjs';
 import { resourceSnapshot } from './resources.mjs';
@@ -93,6 +94,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  if(a && m==='GET'){const row=await first(db,"SELECT * FROM cafes WHERE id=? AND status='active'",a[0]);if(!row)fail(404,'not_found','Cafe not found');return json({cafe:await cafeView(db,row)});}
  const user=await session(db,req);
  const mediaAdmin=await mediaAdminRoute(req,env,user,limit);if(mediaAdmin)return mediaAdmin;
+ const historicalMedia=await historicalCafeMediaRoute(req,env,user,ctx);if(historicalMedia)return historicalMedia;
  const cafeMedia=await cafeMediaRoute(req,env,user,ctx,limit);if(cafeMedia)return cafeMedia;
  const update=(db,table,key,x)=>updateWithAuthorization(db,table,key,x,user,p.startsWith('/api/v1/owner/')?'owner':'admin');
  if(p==='/api/v1/admin/resources' && m==='GET') {

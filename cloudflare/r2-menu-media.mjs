@@ -1,12 +1,12 @@
 import {optimizeUpload} from './media-optimization.mjs';
 import {fail,first,id,now,sha} from './core.mjs';
-import {deliverMedia,invalidateMedia,selectMediaVariant} from './media.mjs';
+import {deliverMedia,hexMedia,invalidateMedia,mediaResponse,selectMediaVariant} from './media.mjs';
 import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,discardStage,ownerAssertion,
-  ownerBatch,ownerScope,unavailable,stageObject,uploadLimit} from './r2-media.mjs';
+  ownerBatch,ownerScope,r2Enabled,readObject,unavailable,stageObject,uploadLimit} from './r2-media.mjs';
 
 export async function readMenuMedia(req,env,ctx,cafe,product,user,isPublic) {
   if(!isPublic) await ownerScope(env.DB,cafe,user);
-  const row=await first(env.DB,`SELECT i.mime,i.sha256,i.object_key,i.cafe_id,r.size
+  const row=await first(env.DB,`SELECT i.id,i.mime,i.sha256,i.object_key,i.cafe_id,i.size AS legacy_size,r.size
     FROM menu_items p JOIN cafes f ON f.id=p.cafe_id
     JOIN menu_categories c ON c.id=p.category_id AND c.cafe_id=p.cafe_id
     JOIN menu_images i ON i.id=p.image_ref AND i.cafe_id=p.cafe_id AND i.ready=1
@@ -16,6 +16,13 @@ export async function readMenuMedia(req,env,ctx,cafe,product,user,isPublic) {
     : user.is_super_admin ? '1=1' : 'f.owner_id=?'}`,
     cafe,product,...(!isPublic&&!user.is_super_admin?[user.id]:[]));
   if(!row) fail(404,'not_found','Image not found');
+  if(!r2Enabled(env)) {
+    const source=await first(env.DB,'SELECT hex(bytes) AS binary FROM menu_images WHERE id=? AND cafe_id=? AND bytes IS NOT NULL',row.id,cafe);
+    const value=source?hexMedia(source.binary,{...row,size:row.legacy_size})
+      :row.object_key?{body:(await readObject(env,row.object_key)).body,size:row.legacy_size,etag:'"'+row.sha256+'"'}
+      :unavailable();
+    return mediaResponse(req,{...row,visibility:isPublic?'public':'private'},value);
+  }
   if(!row.size) unavailable();
   return deliverMedia(req,env,ctx,await selectMediaVariant(req,env,row),isPublic);
 }

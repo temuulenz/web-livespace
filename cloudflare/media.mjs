@@ -1,11 +1,30 @@
 import {first,fail,sha} from './core.mjs';
-import {headObject,readObject} from './r2-media.mjs';
+import {headObject,readObject,unavailable} from './r2-media.mjs';
 
-export async function readLegacyPhoto(db,id) {
-  const old=await first(db,'SELECT bytes FROM photo_bytes WHERE photo_id=?',id);
+// D1 returns BLOBs as arrays. Response bodies require a binary view.
+export function binaryMedia(value,photo={}) {
+  const bytes=value instanceof Uint8Array?value:new Uint8Array(value);
+  const hash=sha(bytes);
+  if(!bytes.length||(photo.size!=null&&bytes.length!==photo.size)||(photo.sha256&&photo.sha256!==hash)) unavailable();
+  return {body:bytes,etag:'"'+hash+'"',size:bytes.length};
+}
+
+// Query HEX explicitly so D1's transport representation never enters Response.
+export function hexMedia(hex,photo={}) {
+  return binaryMedia(Buffer.from(hex,'hex'),photo);
+}
+
+export async function readLegacyPhoto(db,id,photo) {
+  const old=await first(db,'SELECT hex(bytes) AS binary FROM photo_bytes WHERE photo_id=?',id);
   if(!old) fail(404,'not_found','Photo not found');
-  const bytes=new Uint8Array(old.bytes);
-  return {body:bytes,etag:'"'+sha(bytes)+'"',size:bytes.length};
+  return hexMedia(old.binary,photo);
+}
+
+function mediaMatches(req,etag) {
+  return req.headers.get('if-none-match')?.split(',').some(tag=>{
+    const weak=tag.trim().replace(/^W\//,'');
+    return weak==='*'||weak===etag;
+  });
 }
 
 export function mediaResponse(req,photo,value) {
@@ -14,17 +33,14 @@ export function mediaResponse(req,photo,value) {
     'Content-Security-Policy':"default-src 'none'; sandbox",ETag:value.etag,
     'Cache-Control':publicMedia?'public, max-age=0, must-revalidate':'private, no-cache',
     Vary:publicMedia?'Accept-Encoding':'Cookie'};
-  const matches=req.headers.get('if-none-match')?.split(',').some(tag=>{
-    const weak=tag.trim().replace(/^W\//,'');
-    return weak==='*'||weak===value.etag;
-  });
-  if(matches) return new Response(null,{status:304,headers});
+  if(mediaMatches(req,value.etag)) return new Response(null,{status:304,headers});
+  if(req.method!=='HEAD' && !value.body) unavailable();
   if(Number.isSafeInteger(value.size)) headers['Content-Length']=String(value.size);
   return new Response(req.method==='HEAD'?null:value.body,{headers});
 }
 
 function cacheRequest(req,key) {
-  return new Request(new URL('/api/internal/media-cache/'+sha(key),req.url));
+  return new Request(new URL('/api/internal/media-cache/v2/'+sha(key),req.url));
 }
 export async function invalidateMedia(req,ctx,key) {
   if(key && ctx && globalThis.caches?.default) {
@@ -44,14 +60,11 @@ export async function selectMediaVariant(req,env,photo) {
 export async function deliverMedia(req,env,ctx,photo,isPublic) {
   const descriptor={...photo,visibility:isPublic?'public':'private'};
   const etag='"'+photo.sha256+'"';
-  if(req.headers.has('if-none-match')) {
-    const conditional=mediaResponse(req,descriptor,{etag});
-    if(conditional.status===304) return conditional;
-  }
+  if(mediaMatches(req,etag)) return mediaResponse(req,descriptor,{etag});
   const cache=isPublic && ctx ? globalThis.caches?.default : null;
   const key=cache && cacheRequest(req,photo.object_key);
   const saved=cache && await cache.match(key).catch(()=>null);
-  if(saved) return mediaResponse(req,descriptor,{
+  if(saved?.headers.get('etag')===etag && Number(saved.headers.get('content-length'))===photo.size && saved.body) return mediaResponse(req,descriptor,{
     body:saved.body,etag,size:photo.size
   });
   const object=await (req.method==='HEAD'?headObject:readObject)(env,photo.object_key);
