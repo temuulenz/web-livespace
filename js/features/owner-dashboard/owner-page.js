@@ -11,6 +11,8 @@ import { SS, WIFI, byId } from '../../cafes.js';
 import { seatRow, ssGlyph, wifiSVG } from '../../components/atmosphere.js';
 import { FloorPlan } from '../../simulation/floor-plan.js';
 import { LAYOUTS } from '../../simulation/layouts.js';
+import { isMultiPlan } from '../../simulation/layout-sanitize.js';
+import { planTabs } from '../cafe/plan-tabs.js';
 import { SETUP_STEPS, statusLabel, VIS_STATUSES } from '../../live/levels.js';
 import { sensorState } from '../../live/sensor-state.js';
 import { trustState } from '../../live/status.js';
@@ -116,7 +118,7 @@ export class OwnerPage extends Component {
     this.interval(() => { if (!document.hidden) this.loadIncoming(); }, 15000);
     this.load();
   }
-  onDestroy() { this.fp?.destroy(); this.historyView?.destroy(); }
+  onDestroy() { this.fp?.destroy(); this.planTabs?.destroy(); this.historyView?.destroy(); }
   async load() {
     if(this.loadingRequest || Date.now()<(this.retryAfter || 0))return;
     if (!platform.online || !platform.session.hasRole('owner', 'admin')) { this.setState({ cafes: null }); return; }
@@ -172,16 +174,28 @@ export class OwnerPage extends Component {
     this.historyView = this.child(SensorHistory, root, { cafeId: cafe.id, source: cafe.live?.sensor?.dataSource || 'real', role: 'owner' });
   }
   // The café's own animated interior, kept alive across re-renders.
+  // Several floor plans: only the open tab's plan is drawn (key includes the tab), with the café's
+  // observed people shared by seat count (js/features/cafe/plan-tabs.js). One plan → unchanged.
   syncPlan() {
     const cafe = this.current(), wrap = this.$('[data-own-plan]');
-    const key = cafe && wrap ? `${cafe.id}:${JSON.stringify(cafe.visualization.layout)}` : null;
-    if (key === this.planKey) { this.fp?.syncTelemetry(cafe, platform.config.sensor_stale_after_sec ?? 30); return; }
+    this.syncPlanTabs(cafe);
+    const shown = cafe && this.planTabs ? this.planTabs.share(cafe) : cafe;
+    const key = cafe && wrap ? `${cafe.id}:${JSON.stringify(cafe.visualization.layout)}${this.planTabs ? ':' + this.planTabs.plan.id : ''}` : null;
+    if (key === this.planKey) { this.fp?.syncTelemetry(shown, platform.config.sensor_stale_after_sec ?? 30); return; }
     this.fp?.destroy(); this.fp = null; this.planKey = key;
     if (!key) return;
     wrap.innerHTML = '';
     const occ = cafe.live.free_pct != null ? 100 - cafe.live.free_pct : 40;
-    this.fp = new FloorPlan(wrap, { ...cafe, occ }, { layout: cafe.visualization.layout, sound: cafe.live.noise_level || 2 });
-    this.fp.syncTelemetry(cafe, platform.config.sensor_stale_after_sec ?? 30);
+    this.fp = new FloorPlan(wrap, { ...shown, occ }, { layout: this.planTabs ? this.planTabs.options().layout : cafe.visualization.layout, sound: cafe.live.noise_level || 2 });
+    this.fp.syncTelemetry(shown, platform.config.sensor_stale_after_sec ?? 30);
+  }
+  syncPlanTabs(cafe) {
+    const host = this.$('[data-own-plantabs]'), key = host && cafe ? `${cafe.id}:${JSON.stringify(cafe.visualization.layout)}` : null;
+    if (key === this.planTabsKey && (!key || host.contains(this.planTabs?.el))) return;
+    this.planTabs?.destroy(); this.planTabs = null; this.planTabsKey = key;
+    if (!key) return;
+    this.planTabs = planTabs(cafe, { onSelect: () => this.syncPlan() });
+    if (this.planTabs) host.append(this.planTabs.el);
   }
 
   /* ---------- дээрх 3 карт ---------- */
@@ -248,6 +262,7 @@ export class OwnerPage extends Component {
           ${c.devices.some(d => !d.online) ? nextStepsHTML('device', 'Энэ хооронд зочдод «Мэдээлэл хуучирсан» гэж харагдана; хуучин тоог шинэ мэт харуулахгүй.') : ''}
         </section>
         ${c.visualization.status === 'ready' ? html`<details class="card own-vis" data-key="vis" ${open('vis')}><summary data-own-open="vis"><h2>Танхимын зураглал</h2></summary>
+            ${isMultiPlan(c.visualization.layout) ? html`<div class="own-plantabs" data-own-plantabs data-preserve data-key="plantabs-${c.id}"></div>` : ''}
             <div class="plan-wrap own-plan" data-own-plan data-preserve data-key="plan-${c.id}"></div>
             <p class="muted own-note">${layoutName ? `«${layoutName}» загвар. ` : ''}Дүрслэл — сандал дээрх хүмүүс, байршил нь бодит суудлын илрүүлэлт биш.</p></details>`
           : html`<section class="card own-vis" data-key="vis"><div class="card-h"><h2>Танхимын зураглал</h2><span class="badge b-typ">${visLabel(c.visualization.status).toUpperCase()}</span></div><p class="own-msg">${c.visualization.status === 'in_progress' ? 'Таны илгээсэн зургаар кафены өөрийн зураглалыг бэлтгэж байна.' : 'Манай баг тантай холбогдсоны дараа таны зургаар кафены өөрийн хөдөлгөөнт зураглалыг бүтээнэ.'}</p></section>`}

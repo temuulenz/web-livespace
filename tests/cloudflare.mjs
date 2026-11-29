@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 import { runSimulator, simulatorOptions } from '../scripts/sensor-simulator.mjs';
 import { startBrowser, delay } from './support/browser.mjs';
 import { hashPassword } from '../cloudflare/core.mjs';
+import { sanitizeLayout } from '../server/services/visualization.mjs';
 const dir=await mkdtemp(join(tmpdir(),'livespace-cf-'));
 const cli=(...args)=>execFileSync(process.execPath,['node_modules/wrangler/bin/wrangler.js',...args,'--persist-to',dir],{stdio:'pipe',env:{...process.env,WRANGLER_SEND_METRICS:'false'}}).toString();
 let worker,checks=0;
@@ -144,6 +145,15 @@ try {
   assert.deepEqual((await api('/admin/cafes/H/owner','PUT',{email:null})).data,{owner:null,changed:true});
   assert.equal((await api('/admin/cafes/H')).data.cafe.owner,null);
   const audit=(await api('/admin/audit')).res.status;assert.ok([200,403].includes(audit));
+ });
+ await check('several floor plans: the Worker saves and reads a v2 layout with the shared sanitizer',async()=>{
+  const layout={version:2,plans:[{id:'upstairs',name:'Upstairs',floor:2,order:0,layout:{preset:'minimal',items:[{id:'s1',type:'stairs',x:110,y:200}]}},{id:'hall-a',name:'Hall A',floor:1,order:0,layout:{preset:'artistic',look:{name:'A',floor:'#EEE9E0'},overrides:{door:{side:'left',at:120}}}},{id:'hall-b',name:'Hall B',floor:1,order:1,layout:{preset:'minimal',items:[{id:'w1',type:'wall',x:400,y:260}]}}]};
+  const saved=await api('/admin/cafes/H/visualization','PUT',{status:'ready',layout});assert.equal(saved.res.status,200,JSON.stringify(saved.data));
+  const expected=sanitizeLayout(layout);assert.deepEqual(saved.data.visualization.layout,expected);assert.deepEqual(expected.plans.map(p=>p.id),['hall-a','hall-b','upstairs']);
+  assert.deepEqual((await api('/admin/cafes/H')).data.cafe.visualization.layout,expected);
+  const pub=(await api('/cafes/H',undefined,undefined,false)).data;assert.deepEqual((pub.cafe||pub).visualization.layout,expected);
+  const broken=structuredClone(layout);broken.plans[1].id='upstairs';assert.equal((await api('/admin/cafes/H/visualization','PUT',{status:'ready',layout:broken})).res.status,400);
+  const one={preset:'minimal',overrides:{plants:[[100,100,10]]}};assert.deepEqual((await api('/admin/cafes/H/visualization','PUT',{status:'ready',layout:one})).data.visualization.layout,one);
  });
  await check('configure cafe and register simulated device',async()=>{assert.equal((await api('/admin/cafes/A','PATCH',{data_mode:'live',hours:'00:00–23:59'})).res.status,200);});
  const registered=await api('/admin/devices','POST',{id:'CF-SIM',cafe_id:'A',kind:'simulator',is_test:false});assert.equal(registered.res.status,201,JSON.stringify(registered.data));const t=registered.data.token;
