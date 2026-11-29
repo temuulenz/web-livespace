@@ -1,0 +1,72 @@
+import {fail,first,id,now,sha} from './core.mjs';
+import {deliverMedia,invalidateMedia} from './media.mjs';
+import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,discardStage,ownerAssertion,
+  ownerBatch,ownerScope,unavailable,stageObject,uploadLimit} from './r2-media.mjs';
+
+export async function readMenuMedia(req,env,ctx,cafe,product,user,isPublic) {
+  if(!isPublic) await ownerScope(env.DB,cafe,user);
+  const row=await first(env.DB,`SELECT i.mime,i.sha256,i.object_key,i.cafe_id,r.size
+    FROM menu_items p JOIN cafes f ON f.id=p.cafe_id
+    JOIN menu_categories c ON c.id=p.category_id AND c.cafe_id=p.cafe_id
+    JOIN menu_images i ON i.id=p.image_ref AND i.cafe_id=p.cafe_id AND i.ready=1
+    LEFT JOIN r2_media_objects r ON r.object_key=i.object_key AND r.state='active'
+    WHERE p.cafe_id=? AND p.id=? AND ${isPublic
+    ? "f.status='active' AND p.published=1 AND p.archived=0 AND c.published=1"
+    : user.is_super_admin ? '1=1' : 'f.owner_id=?'}`,
+    cafe,product,...(!isPublic&&!user.is_super_admin?[user.id]:[]));
+  if(!row) fail(404,'not_found','Image not found');
+  if(!row.size) unavailable();
+  return deliverMedia(req,env,ctx,row,isPublic);
+}
+
+export async function mutateMenuMedia(req,env,ctx,menu,cafe,product,user,scope,input) {
+  assertWritable(env);
+  bucket(env);
+  const db=env.DB;
+  const item=await first(db,`SELECT p.*,i.object_key,i.bytes IS NOT NULL AS legacy_bytes FROM menu_items p
+    LEFT JOIN menu_images i ON i.id=p.image_ref AND i.cafe_id=p.cafe_id
+    WHERE p.cafe_id=? AND p.id=?`,cafe,product);
+  if(!item) fail(404,'not_found','Menu entity not found');
+  if(item.legacy_bytes) fail(409,'media_pending','Image maintenance is in progress');
+  const replacing=req.method==='PUT';
+  if(Object.keys(input).some(k=>!(replacing?['image','version']:['version']).includes(k))||input.version!==item.version) {
+    fail(409,'version_conflict','Supply current product version and image');
+  }
+  let image,staged;
+  if(replacing) {
+    const photo=decodeUpload(input.image,await uploadLimit(db)), hash=sha(photo.buffer);
+    image=await first(db,`SELECT i.id FROM menu_images i JOIN r2_media_objects r USING(object_key)
+      WHERE i.cafe_id=? AND i.sha256=? AND i.ready=1 AND r.state='active'`,cafe,hash);
+    if(!image) {
+      staged=await stageObject(env,cafe,'menu',photo,ownerAssertion(cafe,user,scope));
+      image={id:id('image'),photo};
+    }
+  }
+  const entries=[];
+  if(staged) entries.push(...activate(staged.key),[
+    `INSERT INTO menu_images(id,cafe_id,mime,size,sha256,created_at,object_key,ready,r2_size)
+      VALUES(?,?,?,?,?,?,?,1,?)`,image.id,cafe,image.photo.mime,Math.min(staged.size,1048576),
+    staged.hash,now(),staged.key,staged.size
+  ]);
+  entries.push([
+    'UPDATE menu_items SET image_ref=?,version=version+1,updated_at=? WHERE cafe_id=? AND id=? AND version=?',
+    image?.id??null,now(),cafe,product,item.version
+  ],changed(),audit(cafe,user,replacing?'products.image':'products.image.remove',product));
+  if(item.image_ref && item.image_ref!==image?.id) entries.push([
+    `DELETE FROM menu_images WHERE cafe_id=? AND id=?
+      AND NOT EXISTS(SELECT 1 FROM menu_items WHERE cafe_id=? AND image_ref=?)`,
+    cafe,item.image_ref,cafe,item.image_ref
+  ]);
+  try {await ownerBatch(db,cafe,user,scope,entries);}
+  catch(error) {
+    if(staged) await discardStage(env,staged.key);
+    if(/menu_images\.cafe_id|menu_image_reference/.test(error.message)) fail(409,'media_conflict','Image changed. Please retry.');
+    throw error;
+  }
+  menu.invalidate(cafe);
+  if(item.image_ref!==image?.id) {
+    await invalidateMedia(req,ctx,item.object_key);
+    await deleteRetired(env,item.object_key);
+  }
+  return first(db,'SELECT * FROM menu_items WHERE cafe_id=? AND id=?',cafe,product);
+}

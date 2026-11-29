@@ -3,6 +3,8 @@ import {databaseReady,readinessPayload} from '../shared/readiness.mjs';
 import {authorizedBatch} from '../shared/business/write-authorization.mjs';
 import {reviewsRoute} from './reviews.mjs';
 import {inventoryRoute} from './inventory.mjs';
+import {mediaAdminRoute} from './media-admin.mjs';
+import {cafeMediaRoute} from './cafe-media.mjs';
 import { menuRoute } from './menu.mjs';
 import { resourceSnapshot } from './resources.mjs';
 import { validateAnalyticsBatch } from '../js/services/analytics-schema.js';
@@ -61,7 +63,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  const promotionResponse=await promotionsRoute(req,env,limit);if(promotionResponse)return promotionResponse;
  const reviewResponse=await reviewsRoute(req,env,limit);if(reviewResponse)return reviewResponse;
  const inventoryResponse=await inventoryRoute(req,env,limit);if(inventoryResponse)return inventoryResponse;
- const menuResponse=await menuRoute(req,env,limit);if(menuResponse)return menuResponse;
+ const menuResponse=await menuRoute(req,env,limit,ctx);if(menuResponse)return menuResponse;
  if(p==='/api/v1/analytics/events' && m==='POST') {
   if(env.LS_ANALYTICS_ENABLED!=='1'||!env.ANALYTICS)fail(404,'not_found','Analytics collection disabled');
   limit('analytics:'+(req.headers.get('cf-connecting-ip')||'local'),20,60000);
@@ -90,6 +92,8 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  let a=routeId(p,/^\/api\/v1\/cafes\/([^/]+)$/);
  if(a && m==='GET'){const row=await first(db,"SELECT * FROM cafes WHERE id=? AND status='active'",a[0]);if(!row)fail(404,'not_found','Cafe not found');return json({cafe:await cafeView(db,row)});}
  const user=await session(db,req);
+ const mediaAdmin=await mediaAdminRoute(req,env,user,limit);if(mediaAdmin)return mediaAdmin;
+ const cafeMedia=await cafeMediaRoute(req,env,user,ctx,limit);if(cafeMedia)return cafeMedia;
  const update=(db,table,key,x)=>updateWithAuthorization(db,table,key,x,user,p.startsWith('/api/v1/owner/')?'owner':'admin');
  if(p==='/api/v1/admin/resources' && m==='GET') {
   guard(user,'admin');if(!user.is_super_admin)fail(403,'super_admin_required','Super Admin required');

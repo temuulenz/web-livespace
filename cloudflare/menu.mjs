@@ -1,13 +1,15 @@
 import {createMenuStorage} from './menu-media-storage.mjs';
 import {businessSqlError} from '../shared/business/sql-errors.mjs';
 import {createMenuMedia} from '../shared/business/menu-media.mjs';
+import {mutateMenuMedia,readMenuMedia} from './r2-menu-media.mjs';
+import {assertWritable,IMAGE_JSON_LIMIT,ownerScope,r2Enabled} from './r2-media.mjs';
 import {mediaResponse} from './media.mjs';
 import {createMenuService} from '../shared/business/menu.mjs';
 import {first,all,batch,fail,id,body,json,session} from './core.mjs';
 const services=new WeakMap();
-export async function menuRoute(req,env,limit) {
+export async function menuRoute(req,env,limit,ctx) {
  const url=new URL(req.url);
- const imageMatch=/^\/api\/v1\/(owner\/)?cafes\/([^/]+)\/menu\/products\/([^/]+)\/image$/.exec(url.pathname);
+ const imageMatch=/^\/api\/v1\/(owner\/|admin\/)?cafes\/([^/]+)\/menu\/products\/([^/]+)\/image$/.exec(url.pathname);
  const match=/^\/api\/v1\/(owner\/)?cafes\/([^/]+)\/menu(?:\/(categories|products|variants|import)(?:\/([^/]+))?)?$/.exec(url.pathname);
  if(!match&&!imageMatch)return null;
  limit('menu:'+(req.headers.get('cf-connecting-ip')||'local'),120,60000);
@@ -15,10 +17,22 @@ export async function menuRoute(req,env,limit) {
  const sql={first:(q,...a)=>first(env.DB,q,...a),all:(q,...a)=>all(env.DB,q,...a),batch:async entries=>{try{return await batch(env.DB,entries);}catch(e){businessSqlError(e,fail);}}};
  let menu=services.get(env.DB);if(!menu){menu=createMenuService({id,fail,sql});services.set(env.DB,menu);}
  if(imageMatch){
+  if(r2Enabled(env)) {
+   const user=owner?await session(env.DB,req):null;
+   if(owner==='admin/' && !(user?.role==='admin' && user.is_super_admin)) fail(403,'forbidden','Permission denied');
+   if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,!owner);
+   if(owner&&['PUT','DELETE'].includes(req.method)) {
+    const scope=await ownerScope(env.DB,cafe,user);
+    const input=await body(req,req.method==='PUT'?IMAGE_JSON_LIMIT:2048);
+    return json({item:await mutateMenuMedia(req,env,ctx,menu,cafe,entity,user,scope,input)});
+   }
+   fail(405,'method_not_allowed','Method not allowed');
+  }
+  if(owner==='admin/') fail(404,'not_found','Image not found');
   const media=createMenuMedia({sql,menu,id,fail,storage:createMenuStorage(env)});
   const user=owner?await session(env.DB,req):null;
   if(req.method==='GET'){const {image,body:value}=await media.read(cafe,entity,user,!owner);return mediaResponse(req,{mime:image.mime,visibility:'private'},{body:value,etag:'"'+image.sha256+'"'});}
-  if(owner&&['PUT','DELETE'].includes(req.method))return json({item:await media[req.method==='PUT'?'replace':'remove'](cafe,entity,await body(req,1450000),user)});
+  if(owner&&['PUT','DELETE'].includes(req.method)){assertWritable(env);return json({item:await media[req.method==='PUT'?'replace':'remove'](cafe,entity,await body(req,1450000),user)});}
   fail(405,'method_not_allowed','Method not allowed');
  }
 
