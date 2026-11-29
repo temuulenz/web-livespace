@@ -82,7 +82,7 @@ In the admin café view, the **layout editor** (`js/features/admin-dashboard/lay
 
 The editor warns when furniture blocks the way to a seat. The walls, windows and entrance are fixed.
 
-A café's visualization is `{ status, layout: { preset, overrides }, notes, generator }`. `preset` is `minimal` or `artistic`, and `overrides` holds the whole arrangement. Visualizations saved with the earlier five presets are mapped to the nearest template.
+A café's visualization is `{ status, layout: { preset, overrides }, notes, generator }`. `preset` is `minimal` or `artistic`, and `overrides` holds the whole arrangement. Visualizations saved with the earlier five presets are mapped to the nearest template. A layout may also carry `look` and free-form `items`. A café with several floor plans stores `layout: { version: 2, plans: [...] }` instead (see [LIVE_VISUALIZATION.md](LIVE_VISUALIZATION.md#several-floor-plans-per-café)).
 
 **AI-ready extension point.** `server/services/visualization.mjs` defines a provider interface:
 
