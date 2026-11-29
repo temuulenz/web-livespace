@@ -1,11 +1,15 @@
-import { escapeHTML } from '../../../framework/index.js';
+import { escapeHTML, mount } from '../../../framework/index.js';
 import { $, $$ } from '../../dom.js';
 import { I } from '../../icons.js';
 import { Prefs, favs } from '../../state.js';
 import { createTour } from './tour.js';
-import { nearbyHTML, mountNearby } from './nearby.js';
+import { nearbyHTML, mountNearby, distanceMetres } from './nearby.js';
 import { platform, loadCatalogue } from '../../services/platform.js';
 import { categories, recommendationEntries, publishedMenuGroups, activePromotion, ratingText, isDemoCafe } from './recommendations.js';
+import { SS } from '../../cafes.js';
+import { trustState, wifiState } from '../../live/status.js';
+import { cafeLngLat } from '../../map-gl.js';
+import { toast } from '../../components/feedback.js';
 
 const exampleArt = {
   near: ['cafe-dessert.webp', 'cafe-cartoon.webp', 'cafe-dessert-card.webp'],
@@ -40,6 +44,37 @@ const demoDescriptions = {
 };
 const heart = c => `<button type="button" class="heart dis-heart" data-fav="${escapeHTML(c.id)}" aria-pressed="${favs.has(c.id)}" aria-label="${escapeHTML(c.name)} хадгалах">${I.heart}</button>`;
 
+/* ---------- Онцлох кафе: картын овоо (card stack) ----------
+   The front card is the current category's first café; the next two categories of the cycle
+   lie behind it (photos only). Live values come only from the café record: anything unknown
+   is hidden, demo values keep their «ДЕМО» label. */
+const LEVELS = { free: 'Сул', mid: 'Дунд', full: 'Дүүрэн' };
+const KIND_LABEL = { live: 'ШУУД', test: 'ТУРШИЛТ', demo: 'ДЕМО' };
+const distanceText = m => m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} м` : `${(m / 1000).toFixed(1)} км`;
+// A real uploaded café photo (https:// or this site's /…) when the record has one; otherwise the category artwork.
+const photoUrl = cafe => {
+  const photo = Array.isArray(cafe?.photos) ? cafe.photos[0] : null;
+  const url = typeof photo === 'string' ? photo : photo?.url;
+  return typeof url === 'string' && /^(https:\/\/|\/(?!\/))/.test(url) ? url : '';
+};
+const photoHTML = (cafe, category) => photoUrl(cafe)
+  ? `<img src="${escapeHTML(photoUrl(cafe))}" alt="" width="1200" height="800" decoding="async">` : art(category, true);
+function liveOf(cafe, staleAfterSec) {
+  const trust = trustState(cafe, { staleAfterSec });
+  const fresh = Boolean(cafe.open) && trust.kind in KIND_LABEL;
+  const free = !fresh ? null : trust.kind === 'demo' ? (Number.isFinite(cafe.occ) ? 100 - cafe.occ : null) : cafe.live?.free_pct;
+  const occ = Number.isFinite(free) && free >= 0 && free <= 100 ? Math.round(100 - free) : null;
+  const wifi = fresh ? wifiState(cafe) : null;
+  return {
+    fresh, kind: trust.kind, occ,
+    level: occ == null ? null : occ < 50 ? 'free' : occ < 75 ? 'mid' : 'full',
+    // Seat counts only from a measurement; never derived from a percentage or from people counts.
+    seats: fresh && trust.kind !== 'demo' && Number.isInteger(cafe.live?.available_seats) ? cafe.live.available_seats : null,
+    noise: fresh && Number.isInteger(cafe.sound) && cafe.sound >= 1 && cafe.sound <= 5 ? SS[cafe.sound].short : null,
+    wifi: wifi?.known ? wifi.short.replace(/^Wi-Fi:\s*/, '') : null
+  };
+}
+
 export function discoveryHTML({ query, filterCount }) {
   return `<div class="discovery">
     <section class="dis-hero" aria-label="Кафе санал болгох">
@@ -59,16 +94,25 @@ export function discoveryHTML({ query, filterCount }) {
           ${categories.map(category => `<button type="button" data-dis-category="${category.key}" aria-pressed="false">${category.icon}<span>${category.key === 'near' ? 'Танд' : category.label}</span></button>`).join('')}
         </div>
       </div>
-      <div class="dis-showcase" aria-label="Онцлох кафе" aria-roledescription="карусель">
-        <div class="dis-window">
-          <div class="dis-art"></div>
-          <div class="dis-feature" aria-live="off"></div>
-          <button class="dis-arrow dis-prev" type="button" data-dis-step="-1" aria-label="Өмнөх санал">${I.chev}</button>
-          <button class="dis-arrow dis-next" type="button" data-dis-step="1" aria-label="Дараах санал">${I.chev}</button>
-        </div>
-        <div class="dis-pagination" role="group" aria-label="Каруселийн удирдлага">
-          ${categories.map(c => `<button type="button" data-dis-dot="${c.key}" aria-label="${c.label}" aria-current="false"></button>`).join('')}
-          <button type="button" data-dis-pause aria-label="Автомат солилтыг зогсоох">Ⅱ</button>
+      <div class="dis-showcase dis-stack" aria-label="Онцлох кафе" aria-roledescription="карусель">
+        <div class="dis-sc-stage">
+          <div class="dis-sc-back" aria-hidden="true"></div>
+          <div class="dis-sc-front">
+            <div class="dis-art"></div>
+            <div class="dis-sc-bars" role="group" aria-label="Каруселийн удирдлага">
+              ${categories.map(c => `<button type="button" data-dis-dot="${c.key}" aria-label="${c.label}" aria-current="false"></button>`).join('')}
+              <button type="button" data-dis-pause aria-label="Автомат солилтыг зогсоох">Ⅱ</button>
+            </div>
+            <div class="dis-feature" aria-live="off"></div>
+          </div>
+          <span class="dis-sc-chip" data-dis-chip="seats" hidden><i aria-hidden="true">🪑</i><b></b></span>
+          <span class="dis-sc-chip" data-dis-chip="noise" hidden><i aria-hidden="true">🔈</i><b></b></span>
+          <span class="dis-sc-chip" data-dis-chip="wifi" hidden><i aria-hidden="true">📶</i><b></b></span>
+          <div class="dis-sc-thumbs">
+            <button class="dis-sc-prev" type="button" data-dis-step="-1" aria-label="Өмнөх санал">‹</button>
+            <span class="dis-sc-list" role="group" aria-label="Онцлох кафенууд"></span>
+            <button class="dis-sc-next" type="button" data-dis-step="1" aria-label="Дараах санал">›</button>
+          </div>
         </div>
       </div>
     </section>
@@ -86,12 +130,17 @@ export function discoveryHTML({ query, filterCount }) {
 function featureHTML(entry, category) {
   if (!entry) return '';
   const { cafe, reason } = entry;
-  return `<article class="dis-feature-card" data-href="${cafeLink(cafe)}">
-    <span class="dis-feature-tag"><span class="dis-label-mobile">${category.icon}${category.label}</span><span class="dis-label-desktop">${I.star}Онцлох кафе</span></span>
-    <h2><a href="${cafeLink(cafe)}">${escapeHTML(cafe.name)}</a></h2>
-    <div class="dis-meta"><span data-dis-rating="${escapeHTML(cafe.id)}"></span>${isDemoCafe(cafe) ? '<span>Демо</span>' : ''}${cafe.district ? `<span>${escapeHTML(cafe.district)}</span>` : ''}</div>
-    <p title="${escapeHTML(reason)}">${escapeHTML(reason)}</p>${heart(cafe)}
-    <a class="dis-details" href="${cafeLink(cafe)}" aria-label="${escapeHTML(cafe.name)} дэлгэрэнгүй">Дэлгэрэнгүй ${I.arr}</a>
+  // The reason stays in the DOM for screen readers and tests; the card design has no description line.
+  return `<article class="dis-sc-card" data-href="${cafeLink(cafe)}">
+    <div class="dis-sc-top"><span class="dis-sc-tag">★ Онцлох кафе</span>${heart(cafe)}</div>
+    <div class="dis-sc-info">
+      <span class="dis-sc-live" data-dis-live></span>
+      <h2><a href="${cafeLink(cafe)}">${escapeHTML(cafe.name)}</a></h2>
+      <div class="dis-meta"><span data-dis-rating="${escapeHTML(cafe.id)}"></span>${isDemoCafe(cafe) ? '<span>Демо</span>' : ''}${cafe.district ? `<span>${escapeHTML(cafe.district)}</span>` : ''}<span data-dis-dist hidden></span></div>
+      <p title="${escapeHTML(reason)}">${escapeHTML(reason)}</p>
+      <div class="dis-sc-occ" data-dis-occ hidden>${'<i></i>'.repeat(10)}</div>
+      <div class="dis-sc-actions"><button type="button" class="dis-sc-go" data-dis-go>☕ Очих</button><a class="dis-details" href="${cafeLink(cafe)}" aria-label="${escapeHTML(cafe.name)} дэлгэрэнгүй">Дэлгэрэнгүй</a></div>
+    </div>
   </article>`;
 }
 
@@ -115,6 +164,8 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
   const find = key => categories.find(c => c.key === key);
   let current = categories[0], requestVersion = 0, paused = false, hover = false;
   let tour = null, touching = null, visible = true, busy = false, afterInteraction = 0, renderedKey = '';
+  let here = null, going = null, direction = 1, drag = null, dragged = false, stackKey = '';
+  const stage = el('.dis-sc-stage'), front = el('.dis-sc-front');
   const demoMode = () => cafes.length > 0 && cafes.every(isDemoCafe);
   const entryList = category => recommendationEntries(cafes.filter(matches), category, evidence, {
     staleAfterSec: platform.config.stale_after_sec ?? 900, demo: demoMode()
@@ -141,13 +192,13 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     updateFilterUI(root);
     const rows = entryList(current);
     const available = cycle();
-    const artwork = el('.dis-art');
-    if (artwork.dataset.category !== current.key) {
-      artwork.innerHTML = art(current, true) + artworkLabel;
-      artwork.dataset.category = current.key;
-    }
     const error = platform.catalogueStatus === 'error' && !cafes.length;
     const [first, ...additional] = rows;
+    const artwork = el('.dis-art'), artKey = current.key + ':' + photoUrl(first?.cafe);
+    if (artwork.dataset.category !== artKey) {
+      artwork.innerHTML = photoHTML(first?.cafe, current) + (photoUrl(first?.cafe) ? '' : artworkLabel);
+      artwork.dataset.category = artKey;
+    }
     const displayed = additional.slice(0, 4);
     const key = JSON.stringify([current.key, first?.cafe.id, first?.reason, first?.cafe.name, first?.cafe.district,
       displayed.map(({ cafe, reason }) => [cafe.id, cafe.name, cafe.district, reason]), error]);
@@ -189,6 +240,75 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     });
     $$('[data-dis-step],[data-dis-pause]', root).forEach(button => { button.hidden = available.length < 2 });
     root.classList.toggle('dis-no-motion', Prefs.reduced || motion.matches);
+    renderStack(available, rows);
+    updateLive(first?.cafe);
+  }
+
+  // Back cards (the next two entries of the cycle) and the thumbnails, rebuilt only when the cycle changes.
+  function renderStack(available, rows) {
+    const index = Math.max(0, available.indexOf(current));
+    const at = n => available[(index + n) % available.length];
+    const firstOf = category => category === current ? rows[0]?.cafe : entryList(category)[0]?.cafe;
+    const behind = available.length > 2 ? [at(2), at(1)] : available.length > 1 ? [at(1)] : [];
+    const key = JSON.stringify([available.map(c => c.key + ':' + (firstOf(c)?.id || '')), current.key]);
+    if (key === stackKey) return;
+    const changed = stackKey && JSON.parse(stackKey)[1] !== current.key;
+    stackKey = key;
+    el('.dis-sc-back').innerHTML = behind.map((category, i) => `<div class="dis-sc-card-back k${behind.length - i + 1}">${photoHTML(firstOf(category), category)}</div>`).join('');
+    el('.dis-sc-list').innerHTML = available.length > 1 ? available.map(category => {
+      const cafe = firstOf(category), src = photoUrl(cafe) || asset(exampleArt[category.key][0]);
+      return `<button type="button" data-dis-thumb="${category.key}" aria-pressed="${category === current}" aria-label="${escapeHTML(category.label + (cafe ? ': ' + cafe.name : ''))}"><img src="${escapeHTML(src)}" alt="" width="38" height="38" loading="lazy" decoding="async"></button>`;
+    }).join('') : '';
+    // The new front card comes forward from the back of the stack (or from the left when going back).
+    if (changed && !(Prefs.reduced || motion.matches)) {
+      front.classList.remove('dis-sc-in-next', 'dis-sc-in-prev');
+      void front.offsetWidth;
+      front.classList.add(direction < 0 ? 'dis-sc-in-prev' : 'dis-sc-in-next');
+    }
+  }
+
+  // Live pill, occupancy bar, distance and floating chips: updated in place on every live event.
+  function updateLive(cafe) {
+    const live = cafe ? liveOf(cafe, platform.config.sensor_stale_after_sec ?? 30) : null;
+    const pill = el('[data-dis-live]');
+    if (pill) {
+      const text = live?.fresh ? [KIND_LABEL[live.kind], live.level && LEVELS[live.level]].filter(Boolean).join(' · ') : 'Шууд хэмжилтгүй';
+      const html = `${live?.fresh ? `<i data-level="${live.level || 'none'}"></i>` : ''}${escapeHTML(text)}`;
+      if (pill.innerHTML !== html) pill.innerHTML = html;
+      pill.classList.toggle('is-muted', !live?.fresh);
+    }
+    const bar = el('[data-dis-occ]');
+    if (bar) {
+      bar.hidden = live?.occ == null;
+      const filled = live?.occ == null ? 0 : Math.round(live.occ / 10);
+      $$('i', bar).forEach((segment, i) => segment.classList.toggle('on', i < filled));
+      if (live?.occ != null) bar.setAttribute('aria-label', `Одоо ${live.occ}% дүүрсэн`);
+      bar.setAttribute('role', 'img');
+    }
+    const dist = el('[data-dis-dist]');
+    if (dist) {
+      const metres = here && cafe && !isDemoCafe(cafe) ? distanceMetres(here, cafeLngLat(cafe)) : null;
+      dist.hidden = metres == null;
+      dist.textContent = metres == null ? '' : distanceText(metres);
+    }
+    const values = { seats: live?.seats == null ? '' : `${live.seats} сул суудал`, noise: live?.noise || '', wifi: live?.wifi || '' };
+    $$('[data-dis-chip]', root).forEach(chip => {
+      const text = values[chip.dataset.disChip];
+      chip.hidden = !text;
+      if ($('b', chip).textContent !== text) $('b', chip).textContent = text;
+    });
+  }
+
+  // «Очих»: the existing going flow (phone sign-in → arrival time → optional pre-order).
+  async function startGoing(cafe) {
+    const { GoingPanel } = await import('../going/going.js');
+    if (signal.aborted) return;
+    going?.destroy();
+    going = mount(GoingPanel, document.createElement('div'), { cafe });
+    await going.load();
+    if (signal.aborted) return;
+    if (going.state.active) toast('Танд идэвхтэй «Очих» байна. Нэг удаад нэг л газар очихоор бүртгүүлнэ.');
+    else going.start();
   }
 
   async function enrich(source, limit = 12) {
@@ -253,10 +373,11 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     onCategory(category, ids);
   }
 
-  function step(direction, manual = false) {
+  function step(towards, manual = false) {
+    direction = towards;
     const available = cycle(), index = Math.max(0, available.indexOf(current));
     if (available.length < 2) return;
-    const category = available[(index + direction + available.length) % available.length];
+    const category = available[(index + towards + available.length) % available.length];
     if (manual) { requestVersion++; busy = false; afterInteraction = Date.now() }
     current = category;
     render({ manual });
@@ -276,8 +397,12 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
       button.setAttribute('aria-label', paused ? 'Автомат солилтыг үргэлжлүүлэх' : 'Автомат солилтыг зогсоох');
     }
     if (button.dataset.disCategory) { openCategoryMap(find(button.dataset.disCategory)); return }
-    const category = button.dataset.disDot;
-    if (category) select(find(category));
+    const category = button.dataset.disDot || button.dataset.disThumb;
+    if (category) { direction = 1; select(find(category)); }
+    if (button.hasAttribute('data-dis-go')) {
+      const cafe = entryList(current)[0]?.cafe;
+      if (cafe) startGoing(cafe).catch(() => toast('«Очих»-ыг нээж чадсангүй. Дахин оролдоно уу.'));
+    }
     if (button.hasAttribute('data-dis-retry')) {
       if (!platform.online) { location.reload(); return }
       button.disabled = true;
@@ -307,19 +432,65 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     const dx = touch.clientX - start.x, dy = touch.clientY - start.y;
     if (Math.abs(dx) > 42 && Math.abs(dx) > Math.abs(dy) * 1.4) step(dx < 0 ? 1 : -1, true);
   });
+  // Mouse/pen drag on the card stack: left = next, right = previous. A drag never opens the café.
+  on(stage, 'pointerdown', e => {
+    if (e.pointerType === 'touch' || e.button !== 0 || e.target.closest('button,input')) return;
+    drag = { x: e.clientX, y: e.clientY };
+  });
+  on(stage, 'pointermove', e => {
+    if (drag) { stage.style.setProperty('--drag', `${Math.max(-60, Math.min(60, e.clientX - drag.x))}px`); return; }
+    if (e.pointerType !== 'mouse' || Prefs.reduced || motion.matches || !front.contains(e.target)) return;
+    const box = front.getBoundingClientRect();
+    stage.style.setProperty('--tx', `${(((e.clientX - box.left) / box.width) - .5) * 6}deg`);
+    stage.style.setProperty('--ty', `${(.5 - ((e.clientY - box.top) / box.height)) * 6}deg`);
+  });
+  const endDrag = e => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x; drag = null;
+    stage.style.removeProperty('--drag');
+    if (Math.abs(dx) > 60) { dragged = true; step(dx < 0 ? 1 : -1, true); setTimeout(() => { dragged = false }, 0) }
+  };
+  on(stage, 'pointerup', endDrag);
+  on(stage, 'pointercancel', () => { drag = null; stage.style.removeProperty('--drag') });
+  on(front, 'pointerleave', () => { stage.style.removeProperty('--tx'); stage.style.removeProperty('--ty') });
+  stage.addEventListener('click', e => { if (dragged) { e.preventDefault(); e.stopPropagation() } }, { capture: true, signal });
+  // The stage is drawn at a fixed size and scaled down to fit narrow columns.
+  const fit = () => { const base = matchMedia('(max-width: 820px)').matches ? 360 : 561; /* 360: room for the rotated back cards */ showcase.style.setProperty('--k', Math.min(1, showcase.clientWidth / base).toFixed(4)) };
+  const sizer = new ResizeObserver(fit); sizer.observe(showcase); fit();
+  // Distance only when the visitor has already allowed location; this never shows a permission prompt.
+  if (navigator.geolocation && window.isSecureContext && navigator.permissions?.query) {
+    navigator.permissions.query({ name: 'geolocation' }).then(state => {
+      if (signal.aborted || state.state !== 'granted') return;
+      navigator.geolocation.getCurrentPosition(pos => {
+        if (signal.aborted) return;
+        here = [pos.coords.longitude, pos.coords.latitude];
+        updateLive(entryList(current)[0]?.cafe);
+      }, () => { }, { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 });
+    }).catch(() => { });
+  }
   const observer = new IntersectionObserver(entries => { visible = entries.some(e => e.isIntersecting) });
   observer.observe(showcase);
   on(motion, 'change', () => render());
   let next = Date.now() + 7000;
   const timer = setInterval(() => {
     if (['promo', 'seats'].includes(current.key) && !entryList(current).length) { current = categories[0]; render() }
-    if (paused || busy || hover || touching || !visible || document.hidden || Prefs.reduced || motion.matches ||
+    if (paused || busy || hover || touching || drag || !visible || document.hidden || Prefs.reduced || motion.matches ||
       showcase.contains(document.activeElement) || $('#modal .mdl') || tour) {
       next = Date.now() + 7000;
+      showProgress(0);
       return;
     }
     if (Date.now() >= Math.max(next, afterInteraction + 7000)) { step(1); next = Date.now() + 7000 }
+    showProgress(1 - (Math.max(next, afterInteraction + 7000) - Date.now()) / 7000);
   }, 500);
+  // Story bars: finished entries full, the active one fills while the 7 s timer runs.
+  function showProgress(part) {
+    const available = cycle(), index = available.indexOf(current);
+    $$('[data-dis-dot]', root).forEach(button => {
+      const position = available.indexOf(find(button.dataset.disDot));
+      button.style.setProperty('--p', position < index ? 1 : position === index ? Math.max(0, Math.min(1, part)).toFixed(3) : 0);
+    });
+  }
   const nearby = mountNearby(el('.dis-near'), { cafes, cardHTML });
   function refresh() {
     if (current.key !== 'near' && !entryList(current).length) current = categories[0];
@@ -334,5 +505,6 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
   }, 650);
   const unsub = ['cafe:updated', 'catalog:changed'].map(type => platform.bus.on(type, refresh));
   render();
-  return { refresh, destroy() { controller.abort(); nearby.destroy(); tour?.end(false); observer.disconnect(); clearInterval(timer); clearTimeout(prime); unsub.forEach(fn => fn()) } };
+  showProgress(0);
+  return { refresh, destroy() { controller.abort(); nearby.destroy(); going?.destroy(); tour?.end(false); observer.disconnect(); sizer.disconnect(); clearInterval(timer); clearTimeout(prime); unsub.forEach(fn => fn()) } };
 }

@@ -503,17 +503,18 @@ try {
     assert.equal((await pageFetch('/api/v1/cafes/' + cafeId + '/menu')).products.length, 0);
   });
 
-  await check('autoplay advances after seven seconds, pauses on focus and respects reduced motion', async () => {
+  await check('autoplay advances after seven seconds, pauses on focus inside the showcase and respects reduced motion', async () => {
     await go('#home');
     const active = () => evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`);
     const start = await active();
     await delay(7300);
     assert.notEqual(await active(), start);
-    await evaluate(`document.querySelector('#hq').focus()`);
+    // Autoplay pauses only while focus is inside the featured-café showcase.
+    await evaluate(`document.querySelector('.dis-showcase [data-dis-step="1"]').focus()`);
     const held = await active();
     await delay(7400);
     assert.equal(await active(), held);
-    await evaluate(`document.querySelector('#hq').blur()`);
+    await evaluate(`document.activeElement.blur()`);
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await delay(7400);
     assert.equal(await active(), held);

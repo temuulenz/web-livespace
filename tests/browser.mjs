@@ -99,6 +99,46 @@ try {
     await click('.dis-details');
     await waitFor(`location.hash === ${JSON.stringify(before.href)} && !!document.querySelector('.cd')`);
   });
+  await check('card-stack showcase: front + two back cards, thumbnails select entries, unknown live chips stay hidden, live values update in place', async () => {
+    await navigate('#home');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-stack .dis-sc-front').length`), 1);
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-stack .dis-sc-card-back').length`), 2);
+    assert.ok(await evaluate(`document.querySelector('.dis-sc-front').contains(document.querySelector('.dis-art img'))`), '.dis-art img is the front card photo');
+    // Thumbnails: one per entry of the cycle; a click selects that entry.
+    assert.equal(await evaluate(`document.querySelectorAll('[data-dis-thumb]').length`), 5);
+    await click('[data-dis-thumb="work"]');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'work');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-thumb][aria-pressed="true"]').dataset.disThumb`), 'work');
+    await click('[data-dis-thumb="near"]');
+    // Demo cafés: the pill keeps the ДЕМО label; seat counts are never derived, so that chip stays hidden.
+    assert.match(await evaluate(`document.querySelector('[data-dis-live]').textContent`), /^ДЕМО · (Сул|Дунд|Дүүрэн)$/);
+    assert.equal(await evaluate(`document.querySelector('[data-dis-chip="seats"]').hidden`), true);
+    const id = await evaluate(`decodeURIComponent(document.querySelector('.dis-details').hash.slice(6))`);
+    await evaluate(`window.__front = document.querySelector('.dis-sc-card')`);
+    await evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); const { platform } = await import('/js/services/platform.js');
+      Object.assign(byId(${JSON.stringify(id)}), { sound: 0, wifi: 0, occ: null }); platform.bus.emit('cafe:updated', ${JSON.stringify(id)}); })()`);
+    await waitFor(`document.querySelector('[data-dis-chip="noise"]').hidden && document.querySelector('[data-dis-chip="wifi"]').hidden`);
+    assert.equal(await evaluate(`document.querySelector('[data-dis-occ]').hidden`), true);
+    assert.equal(await evaluate(`document.querySelector('[data-dis-live]').textContent`), 'ДЕМО');
+    assert.equal(await evaluate(`window.__front === document.querySelector('.dis-sc-card')`), true, 'updated in place, not rebuilt');
+  });
+  await check('card-stack showcase keeps the first screen: map banner at 1440×900, whole showcase at 390×844', async () => {
+    try {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await navigate('#home');
+      const desktop = await evaluate(`({ banner: document.querySelector('.dis-map').getBoundingClientRect().bottom, hero: document.querySelector('.dis-hero').getBoundingClientRect().height })`);
+      assert.ok(desktop.banner <= 900, `map banner bottom ${desktop.banner}`);
+      assert.ok(desktop.hero <= 435 + 20, `hero height ${desktop.hero}`);
+      await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await navigate('#home');
+      const phone = await evaluate(`(() => { const r = document.querySelector('.dis-showcase').getBoundingClientRect(); const go = document.querySelector('.dis-sc-go').getBoundingClientRect(); const thumbs = document.querySelector('.dis-sc-thumbs').getBoundingClientRect();
+        return { bottom: r.bottom, go: go.bottom, thumbs: thumbs.bottom, visibleChips: [...document.querySelectorAll('[data-dis-chip]')].filter(c => c.getClientRects().length).map(c => c.dataset.disChip) }; })()`);
+      assert.ok(Math.max(phone.bottom, phone.go, phone.thumbs) <= 844 - 65, JSON.stringify(phone));
+      assert.ok(phone.visibleChips.every(chip => chip === 'noise'), 'only the noise chip on phones');
+    } finally {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
+  });
   await check('search and its controls stay fixed through every desktop category', async () => {
     try {
       for (const width of [1024, 1440, 1760]) {
