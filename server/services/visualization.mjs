@@ -15,6 +15,7 @@
 
 import { LAYOUTS, LAYOUT_IDS } from '../../js/simulation/layouts.js';
 import { isMultiPlan, sanitizeLook, sanitizeRoom, sanitizeCounterSize, sanitizeItems, sanitizePlans } from '../../js/simulation/layout-sanitize.js';
+import { TEMPLATE_ID } from '../../js/simulation/template-sanitize.js';
 
 const OLD_PRESETS = { classic: 'minimal', library: 'minimal', workspace: 'minimal', social: 'artistic', lounge: 'artistic' };
 
@@ -70,7 +71,9 @@ function sanitizePlanLayout(layout) {
   if (src.counter && finite(src.counter.x, src.counter.y)) overrides.counter = { x: Math.min(600, Math.max(28, src.counter.x)), y: Math.min(246, Math.max(24, src.counter.y)), ...sanitizeCounterSize(src.counter) };
   Object.assign(overrides, sanitizeRoom(src));
   const look = sanitizeLook(layout.look), items = sanitizeItems(layout.items);
-  return { preset, overrides, ...(look ? { look } : {}), ...(items.length ? { items } : {}) };
+  // templateId: which template (server/services/templates.mjs) the plan was copied from, for information only.
+  const templateId = typeof layout.templateId === 'string' && TEMPLATE_ID.test(layout.templateId) ? { templateId: layout.templateId } : {};
+  return { preset, overrides, ...(look ? { look } : {}), ...(items.length ? { items } : {}), ...templateId };
 }
 
 export function createCustomizer({ provider = ruleBasedProvider } = {}) {

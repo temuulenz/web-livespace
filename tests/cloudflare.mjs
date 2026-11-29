@@ -11,6 +11,9 @@ import { runSimulator, simulatorOptions } from '../scripts/sensor-simulator.mjs'
 import { startBrowser, delay } from './support/browser.mjs';
 import { hashPassword } from '../cloudflare/core.mjs';
 import { sanitizeLayout } from '../server/services/visualization.mjs';
+import { readFileSync } from 'node:fs';
+// Floor-plan templates: a local KV stub only (no real namespace id); production has no TEMPLATES binding yet.
+const TEMPLATES_STUB=[{binding:'TEMPLATES',id:'local-templates-stub'}];
 const dir=await mkdtemp(join(tmpdir(),'livespace-cf-'));
 const cli=(...args)=>execFileSync(process.execPath,['node_modules/wrangler/bin/wrangler.js',...args,'--persist-to',dir],{stdio:'pipe',env:{...process.env,WRANGLER_SEND_METRICS:'false'}}).toString();
 let worker,checks=0;
@@ -28,7 +31,7 @@ try {
  const adminSql=join(dir,'admin.sql'),h=await hashPassword('test-password-123');
  await writeFile(adminSql,`INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('admin','admin@test.mn','${h}','Admin','admin','${new Date().toISOString()}');`,{mode:0o600});
  cli('d1','execute','livespace','--local','--file',adminSql);
- worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
+ worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,kv:TEMPLATES_STUB,logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
  origin=`http://${worker.address}:${worker.port}`;
  await check('health, static allow-list and seeded catalog',async()=>{assert.equal((await api('/health')).data.ok,true);assert.equal((await api('/cafes')).data.cafes.length,12);assert.equal((await fetch(origin+'/server/lib/auth.mjs')).status,404);const page=await fetch(origin+'/');assert.equal(page.status,200);assert.match(page.headers.get('content-security-policy') || '',/default-src 'self'/);});
  await check('auth rejects anonymous admin and cross-origin writes',async()=>{assert.equal((await api('/admin/devices')).res.status,401);assert.equal((await fetch(origin+'/api/v1/auth/login',{method:'POST',headers:{Origin:'https://evil.invalid','Content-Type':'application/json'},body:'{}'})).status,403);});
@@ -155,6 +158,32 @@ try {
   const broken=structuredClone(layout);broken.plans[1].id='upstairs';assert.equal((await api('/admin/cafes/H/visualization','PUT',{status:'ready',layout:broken})).res.status,400);
   const one={preset:'minimal',overrides:{plants:[[100,100,10]]}};assert.deepEqual((await api('/admin/cafes/H/visualization','PUT',{status:'ready',layout:one})).data.visualization.layout,one);
  });
+ await check('floor-plan templates on the Worker: KV routes, built-ins first, 400/403/409, duplicate and delete',async()=>{
+  const list=await api('/templates',undefined,undefined,false);assert.equal(list.res.status,200);assert.deepEqual(list.data.templates.map(t=>[t.id,t.builtIn]),[['minimal',true],['artistic',true]]);assert.equal(list.data.source,'kv');
+  const warm={id:'artistic-warm',name:'Артистик — дулаан',base:'artistic',look:{floorStyle:'wood',floor:'#F3E2C7',wall:'#7A3B2E'},starter:{preset:'artistic',overrides:{plants:[[100,100,10]]}}};
+  assert.equal((await api('/admin/templates','POST',warm,false)).res.status,401);
+  const made=await api('/admin/templates','POST',warm);assert.equal(made.res.status,201,JSON.stringify(made.data));assert.deepEqual(made.data.template.starter.overrides,{plants:[[100,100,10]]});
+  assert.equal((await api('/admin/templates','POST',warm)).res.status,409);
+  assert.equal((await api('/admin/templates','POST',{...warm,id:'Bad Id'})).res.status,400);
+  assert.equal((await api('/admin/templates','POST',{...warm,id:'red',look:{floor:'red'}})).res.status,400);
+  assert.equal((await api('/admin/templates/minimal','PUT',warm)).res.status,403);
+  assert.equal((await api('/admin/templates/artistic','DELETE')).res.status,403);
+  assert.equal((await api('/admin/templates/artistic-warm','PUT',{...warm,name:'Дулаан'})).data.template.name,'Дулаан');
+  assert.equal((await api('/admin/templates/minimal/duplicate','POST',{})).data.template.id,'minimal-copy');
+  assert.deepEqual((await api('/templates',undefined,undefined,false)).data.templates.map(t=>t.id),['minimal','artistic','artistic-warm','minimal-copy']);
+  assert.deepEqual((await api('/admin/templates/minimal-copy','DELETE')).data,{ok:true,id:'minimal-copy'});
+  const layout={preset:'artistic',overrides:{},look:made.data.template.look,templateId:'artistic-warm'};
+  assert.equal((await api('/admin/cafes/H/visualization','PUT',{status:'ready',layout})).data.visualization.layout.templateId,'artistic-warm');
+ });
+ await check('wrangler.dev.jsonc (local development) matches wrangler.jsonc except name, account and the TEMPLATES binding',()=>{
+  const read=file=>JSON.parse(readFileSync(file,'utf8').split(/\r?\n/).filter(line=>!/^\s*\/\//.test(line)).join('\n'));
+  const prod=read('wrangler.jsonc'),dev=read('wrangler.dev.jsonc');
+  assert.equal(prod.kv_namespaces,undefined,'production has no TEMPLATES binding until its own namespace id exists');
+  assert.equal(dev.name,'livespace-dev');assert.notEqual(dev.account_id,prod.account_id);
+  assert.deepEqual(dev.kv_namespaces,[{binding:'TEMPLATES',id:'802c68b8a7d64f11a5d7257e8da3b5a7'}]);
+  for(const key of ['name','account_id','kv_namespaces'])delete prod[key],delete dev[key];
+  assert.deepEqual(dev,prod);
+ });
  await check('configure cafe and register simulated device',async()=>{assert.equal((await api('/admin/cafes/A','PATCH',{data_mode:'live',hours:'00:00–23:59'})).res.status,200);});
  const registered=await api('/admin/devices','POST',{id:'CF-SIM',cafe_id:'A',kind:'simulator',is_test:false});assert.equal(registered.res.status,201,JSON.stringify(registered.data));const t=registered.data.token;
  let s=socket(t);assert.equal((await s.next()).dataSource,'simulated');
@@ -183,7 +212,7 @@ try {
  });
  await check('worker restart retains replay receipts',async()=>{
   s.ws.close();await new Promise(r=>s.ws.once('close',r));await worker.stop();
-  worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
+  worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,kv:TEMPLATES_STUB,logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
   origin=`http://${worker.address}:${worker.port}`;s=socket(t);await s.next();s.ws.send(JSON.stringify(frame));assert.equal((await s.next()).status,'duplicate');
  });
  await check('disable invalidates an established connection',async()=>{await api('/admin/devices/CF-SIM','PATCH',{enabled:false});s.ws.send(JSON.stringify({...frame,messageId:'disabled'}));assert.equal((await s.next()).error.code,'device_assignment_changed');});
