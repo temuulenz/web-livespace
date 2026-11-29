@@ -5,6 +5,8 @@ import { I } from '../../icons.js';
 import { Snd } from '../../audio.js';
 // PlanEditor: the LayoutEditor with a plan bar (several floor plans per café); same interface.
 import { PlanEditor } from './plan-tabs.js';
+// «Загварын сан»: floor-plan templates stored in KV (template-library.js).
+import { TemplateLibrary } from './template-library.js';
 import { mountLocationPicker } from './location-picker.js';
 import { SETUP_STATUSES, statusLabel, VIS_STATUSES } from '../../live/levels.js';
 import { platform } from '../../services/platform.js';
@@ -18,7 +20,7 @@ import { PublicMenu } from '../menu/public-menu.js';
 import { OwnerMenu } from '../menu/owner-menu.js';
 import { MenuEditor } from '../menu/menu-editor.js';
 
-const TABS = [['overview', 'Тойм'], ['applications', 'Хүсэлтүүд'], ['cafes', 'Кафенууд'], ['users', 'Хэрэглэгчид'], ['devices', 'Төхөөрөмж'], ['measurements', 'Хэмжилт']];
+const TABS = [['overview', 'Тойм'], ['applications', 'Хүсэлтүүд'], ['cafes', 'Кафенууд'], ['users', 'Хэрэглэгчид'], ['devices', 'Төхөөрөмж'], ['measurements', 'Хэмжилт'], ['templates', 'Загварын сан']];
 const when = iso => iso ? dateTime(iso) : '—';
 const statusBadge = status => html`<span class="badge ${status === 'active' ? 'b-live' : status === 'rejected' ? 'b-stale' : 'b-typ'}">${statusLabel(status)}</span>`;
 const modeBadge = mode => html`<span class="badge ${mode === 'demo' ? 'b-demo' : 'b-live'}">${mode === 'demo' ? 'ДЕМО' : 'БОДИТ'}</span>`;
@@ -61,8 +63,8 @@ export class AdminPage extends Component {
     this.interval(() => { if (this.state.auto && !document.hidden && this.state.tab === 'measurements' && !this.state.cafe) this.load(); }, 15000);
     this.load();
   }
-  onDestroy() { this.editor?.destroy(); this.historyView?.destroy(); this.menuView?.destroy(); this.locOff?.(); }
-  onUpdate() { this.syncEditor(); this.syncHistory(); this.syncMenu(); this.syncLocation(); }
+  onDestroy() { this.templates?.destroy(); this.editor?.destroy(); this.historyView?.destroy(); this.menuView?.destroy(); this.locOff?.(); }
+  onUpdate() { this.syncEditor(); this.syncHistory(); this.syncMenu(); this.syncLocation(); this.syncTemplates(); }
   // Location is picked on the map; one picker per opened café (it survives re-renders).
   syncLocation() {
     const host = this.$('[data-loc-map]'), key = host ? this.state.cafe?.id : null;
@@ -110,6 +112,7 @@ export class AdminPage extends Component {
       else if (tab === 'cafes') data = await api.get('/admin/cafes');
       else if (tab === 'users') data = await api.get(`/admin/users${this.$('[name="role"]')?.value ? '?role=' + this.$('[name="role"]').value : ''}`);
       else if (tab === 'devices') data = { ...(await api.get('/admin/devices')), ...(await api.get('/admin/cafes')) };
+      else if (tab === 'templates') data = {}; // the template library loads its own data
       else if (tab === 'measurements') {
         const q = new URLSearchParams(Object.entries(filter).filter(([, v]) => v)).toString();
         data = { ...(await api.get(`/admin/measurements?limit=200${q ? '&' + q : ''}`)), ...(await api.get('/admin/cafes')), ...(await api.get('/admin/devices')) };
@@ -225,6 +228,14 @@ export class AdminPage extends Component {
 Authorization: Bearer ${value}
 
 ${exampleBody(cafeId, id)}</pre></details></section>`;
+  }
+
+  // The template library lives in a preserved node; it is created once per visit of the tab.
+  templatesView() { return html`<div data-adm-templates data-preserve data-key="adm-templates"></div>`; }
+  syncTemplates() {
+    const root = this.$('[data-adm-templates]');
+    if (root && this.templates?.root === root) return;
+    this.templates?.destroy(); this.templates = root ? new TemplateLibrary(root) : null;
   }
 
   overviewView() {

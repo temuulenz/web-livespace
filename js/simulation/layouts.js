@@ -115,6 +115,8 @@ function resolveLayout(spec, cafe) {
   const items = sanitizeItems(config?.items);
   if (items.length) out.items = items;
   if (design) out.design = design.id;
+  // The template this plan was copied from (template-sanitize.js), kept so the editor saves it again.
+  if (typeof config?.templateId === 'string') out.templateId = config.templateId;
   return out;
 }
 
