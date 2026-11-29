@@ -7,7 +7,7 @@ import WebSocket from 'ws';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { delay, root, startBrowser } from './support/browser.mjs';
-import { ADMIN, startServer } from './support/server.mjs';
+import { ADMIN, startServer, tinyJpeg } from './support/server.mjs';
 import { runSimulator, simulatorOptions } from '../scripts/sensor-simulator.mjs';
 
 const output = join(root, '.artifacts', 'e2e');
@@ -459,6 +459,16 @@ try {
     await submit({ base_price: '9000' });
     ({ products: [product] } = await pageFetch('/api/v1/cafes/' + cafeId + '/menu'));
     assert.equal(product.base_price, 9000);
+    // Products are cards with their photo: add one through the owner API and see it on the card.
+    const ownerProduct = (await pageFetch(ownerBase + '/menu/products/' + product.id)).item;
+    const uploaded = await pageFetch(ownerBase + '/menu/products/' + product.id + '/image', 'PUT', { image: tinyJpeg(), version: ownerProduct.version });
+    assert.ok(uploaded.item?.image_ref, JSON.stringify(uploaded));
+    await click('[data-om-kind="categories"]'); await waitFor(`!!document.querySelector('.me-list')`);
+    await click('[data-om-kind="products"]');
+    await waitFor(`!!document.querySelector('.om-grid .om-card img') && document.querySelector('.om-grid .om-card img').naturalWidth > 0`, 200);
+    assert.match(await evaluate(`document.querySelector('.om-card').innerText`), /Нийтэлсэн латте[\s\S]*9[,\s ]?000/);
+    await evaluate(`document.querySelector('.om-grid').scrollIntoView({ block: 'center' })`);
+    await shot('owner-menu-cards');
     await click('[data-om-kind="variants"]');
     await waitFor(`!!document.querySelector('[data-om-new]')`);
     await click('[data-om-new]');
@@ -499,13 +509,14 @@ try {
     await waitFor(`!!document.querySelector('[data-om-ask="${product.id}"]')`);
     await click(`[data-om-ask="${product.id}"]`);
     await click(`[data-om-archive="${product.id}"]`);
-    await waitFor(`document.querySelector('.om .me-list')?.textContent.includes('Архивласан')`);
+    await waitFor(`document.querySelector('.om .om-grid')?.textContent.includes('Архивласан')`);
     assert.equal((await pageFetch('/api/v1/cafes/' + cafeId + '/menu')).products.length, 0);
   });
 
   await check('autoplay advances after seven seconds, pauses on focus inside the showcase and respects reduced motion', async () => {
     await go('#home');
-    const active = () => evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`);
+    // The story on screen: its category and its café (autoplay moves café by café).
+    const active = () => evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot + ' ' + (document.querySelector('.dis-details')?.hash || '')`);
     const start = await active();
     await delay(7300);
     assert.notEqual(await active(), start);
@@ -688,6 +699,30 @@ try {
     await waitFor(`!document.querySelector('[data-tpl-id="artistic-warm"]')`);
     assert.equal((await pageFetch('/api/v1/templates')).templates.some(t => t.id === 'artistic-warm'), false);
     assert.deepEqual((await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization.layout, saved);
+    await evaluate(`${session}.logout())`);
+  });
+
+  await check('admin registers a café with only its name, then hands it to the owner from the café page', async () => {
+    const session = `import('/js/services/platform.js').then(({ platform }) => platform.session`;
+    await evaluate(`${session}.logout()).catch(() => {})`); await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+    await go('#home'); await go('#admin?tab=cafes');
+    await waitFor(`!!document.querySelector('.adm-new summary')`, 200);
+    await click('.adm-new summary');
+    await evaluate(`document.querySelector('[data-new-cafe]').requestSubmit()`);
+    await waitFor(`!document.querySelector('[data-new-msg]').hidden`);
+    assert.match(await evaluate(`document.querySelector('[data-new-msg]').textContent`), /нэр/);
+    await fill('[data-new-cafe] [name="name"]', 'Урьдчилан бүртгэсэн кафе');
+    await evaluate(`document.querySelector('[data-new-cafe] [name="district"]').value = 'Баянгол'`);
+    await evaluate(`document.querySelector('[data-new-cafe]').requestSubmit()`);
+    await waitFor(`!!document.querySelector('.adm-cafe') && document.querySelector('.adm-cafe').innerText.includes('Урьдчилан бүртгэсэн кафе')`, 200);
+    const created = (await pageFetch('/api/v1/admin/cafes')).cafes.find(c => c.name === 'Урьдчилан бүртгэсэн кафе');
+    assert.deepEqual([created.status, created.district, created.owner_email ?? null], ['contacting', 'Баянгол', null]);
+    await shot('admin-new-cafe');
+    // Later: the existing owner form on the café page.
+    await fill('#adm-owner-email', 'owner@nomt.mn');
+    await evaluate(`document.querySelector('[data-form="saveOwner"]').requestSubmit()`);
+    for (let i = 0; i < 100 && !(await pageFetch(`/api/v1/admin/cafes/${created.id}`)).cafe.owner; i++) await delay(50);
+    assert.equal((await pageFetch(`/api/v1/admin/cafes/${created.id}`)).cafe.owner.email, 'owner@nomt.mn');
     await evaluate(`${session}.logout())`);
   });
 

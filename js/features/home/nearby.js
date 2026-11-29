@@ -1,15 +1,14 @@
 // «Ойролцоох кафенууд»: the real map (same as the main map, showing only the nearest
 // cafés) on the left and the cafés as cards with a photo on the right, four at a time with
 // dots for the rest. Buttons under the heading:
-//  • Ажиллах / Найзуудтай / Тухтай keep only cafés with that purpose;
-//  • Сул суудал / Wi-Fi / Чимээ make the map pins show just that value, large and clear.
+// The section follows the four purpose buttons under the home search (Сурах · Ажиллах ·
+// Найзуудтай · Тухтай, discovery.js) through `filter`; it has no buttons of its own any more.
 // The visitor's location is requested when the home page opens and is used only in the
 // browser. If the browser or the site does not allow location, distances are measured from
 // Сүхбаатарын талбай, and the section says so.
 import { $, $$ } from '../../dom.js';
 import { escapeHTML } from '../../../framework/index.js';
 import { I } from '../../icons.js';
-import { wifiSVG } from '../../components/atmosphere.js';
 import { buildMap } from '../../map.js';
 import { cafeLngLat } from '../../map-gl.js';
 import { MAP_CONFIG } from '../../map-config.js';
@@ -18,8 +17,6 @@ import { loadMenuSummaries, menuPhoto } from '../menu/menu-summary.js';
 const CITY_CENTRE = [106.9176, 47.9188];          // Сүхбаатарын талбай
 const SHOWN = 6, PER_PAGE = 4;
 const EXAMPLE_ART = ['cafe-interior-desktop.webp', 'cafe-work-desktop.webp', 'cafe-bakery-desktop.webp', 'cafe-dessert.webp'];
-const PURPOSES = [['Ажиллах', I.laptop], ['Найзуудтай', I.people], ['Тухтай', I.sofa]];
-const SHOWS = [['seats', 'Сул суудал', I.seat], ['wifi', 'Wi-Fi', wifiSVG(4, 16)], ['sound', 'Чимээ', I.sndOn]];
 let remembered = null;                              // this visit only; never stored or sent
 
 export function distanceMetres([lng1, lat1], [lng2, lat2]) {
@@ -37,11 +34,6 @@ export function nearbyHTML() {
       <div class="dis-near-head">
         <h2 id="dis-near-title">Ойролцоох кафенууд</h2>
         <p class="dis-near-status" role="status"></p>
-        <div class="dis-near-chips" role="group" aria-label="Ойролцоох кафег шүүх, газрын зураг дээр харуулах">
-          ${PURPOSES.map(([p, icon]) => `<button type="button" data-near-purpose="${p}" aria-pressed="false">${icon}<span>${p}</span></button>`).join('')}
-          <span class="dis-near-sep" aria-hidden="true"></span>
-          ${SHOWS.map(([key, label, icon]) => `<button type="button" data-near-show="${key}" aria-pressed="false">${icon}<span>${label}</span></button>`).join('')}
-        </div>
       </div>
       <div class="dis-near-body">
         <div class="dis-near-map" aria-label="Ойролцоох кафенуудын газрын зураг"></div>
@@ -66,7 +58,7 @@ function photoHTML(cafe, metres) {
     </figure>`;
 }
 
-export function mountNearby(section, { cafes, cardHTML }) {
+export function mountNearby(section, { cafes, cardHTML, filter = () => true }) {
   const mapHost = $('.dis-near-map', section), cards = $('.dis-near-cards', section), dots = $('.dis-near-dots', section), status = $('.dis-near-status', section);
   const controller = new AbortController(), { signal } = controller;
   const on = (el, type, fn, opts = {}) => el.addEventListener(type, fn, { ...opts, signal });
@@ -74,7 +66,7 @@ export function mountNearby(section, { cafes, cardHTML }) {
 
   function render() {
     const from = origin || CITY_CENTRE;
-    nearest = cafes.filter(cafe => !purpose || cafe.tags?.includes(purpose))
+    nearest = cafes.filter(cafe => filter(cafe) && (!purpose || cafe.tags?.includes(purpose)))
       .map(cafe => ({ cafe, metres: distanceMetres(from, cafeLngLat(cafe)) }))
       .sort((a, b) => a.metres - b.metres).slice(0, SHOWN);
     const pages = Math.max(1, Math.ceil(nearest.length / PER_PAGE));
