@@ -1,3 +1,4 @@
+import {readMediaUpload,withMediaUpload} from './media-upload.mjs';
 import {createMenuStorage} from './menu-media-storage.mjs';
 import {businessSqlError} from '../shared/business/sql-errors.mjs';
 import {createMenuMedia} from '../shared/business/menu-media.mjs';
@@ -23,8 +24,9 @@ export async function menuRoute(req,env,limit,ctx) {
    if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,!owner);
    if(owner&&['PUT','DELETE'].includes(req.method)) {
     const scope=await ownerScope(env.DB,cafe,user);
-    const input=await body(req,req.method==='PUT'?IMAGE_JSON_LIMIT:2048);
-    return json({item:await mutateMenuMedia(req,env,ctx,menu,cafe,entity,user,scope,input)});
+    const mutate=async input=>json({item:await mutateMenuMedia(req,env,ctx,menu,cafe,entity,user,scope,input)});
+    if(req.method==='PUT') return withMediaUpload(req,async()=>mutate(await readMediaUpload(req,IMAGE_JSON_LIMIT)));
+    return mutate(await body(req,2048));
    }
    fail(405,'method_not_allowed','Method not allowed');
   }

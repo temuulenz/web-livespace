@@ -31,6 +31,7 @@ async function readOutput(response,maxBytes) {
       chunks.push(value);
     }
   } finally {reader.releaseLock();}
+  if(chunks.length===1) return Buffer.from(chunks[0].buffer,chunks[0].byteOffset,length);
   return Buffer.concat(chunks,length);
 }
 
@@ -41,22 +42,24 @@ export function stripWebpMetadata(bytes) {
   if(image.mime!==WEBP) throw Error('Expected WebP');
   checkRasterIntegrity(bytes,image);
   const header=Buffer.from(bytes.subarray(0,12)),chunks=[header];
-  let length=header.length;
+  let length=header.length, changed=false;
   for(let offset=12;offset<bytes.length;) {
     const tag=bytes.toString('latin1',offset,offset+4);
     const size=bytes.readUInt32LE(offset+4);
     const next=offset+8+size+(size%2);
     if(retainedChunks.has(tag)) {
       let chunk=bytes.subarray(offset,next);
-      if(tag==='VP8X') {
+      if(tag==='VP8X'&&(chunk[8]&0x0c)) {
         chunk=Buffer.from(chunk);
         chunk[8]&=~0x0c;
+        changed=true;
       }
       chunks.push(chunk);
       length+=chunk.length;
-    }
+    } else changed=true;
     offset=next;
   }
+  if(!changed) return bytes;
   header.writeUInt32LE(length-8,4);
   return Buffer.concat(chunks,length);
 }
@@ -83,19 +86,22 @@ async function transform(env,source,max,quality,assertions) {
       .output({format:WEBP,quality,anim:false});
     response=output.response();
   } catch(error) {
-    // Binding exceptions vary by runtime. Keep provider diagnostics out of API responses.
-    if(error?.status===400||error?.status===422) fail(422,'invalid_image','Image could not be decoded');
+    // 9516 also covers provider failures. Require the confirmed decoder detail.
+    if(error?.code===9516 && typeof error.message==='string' &&
+      error.message.startsWith('IMAGES_TRANSFORM_ERROR 9516: Could not resize the image: error during decoding: Error while decoding the PNG image.')) {
+      fail(422,'invalid_image','Image could not be decoded');
+    }
     fail(503,'media_optimization_unavailable','Image processing temporarily unavailable');
   }
-  if(!response||response.status>=500||response.status===429) fail(503,'media_optimization_unavailable','Image processing temporarily unavailable');
   try {
+    if(!response) throw Error('Missing Images response');
     const buffer=stripWebpMetadata(await readOutput(response,max===400?1_000_000:4_000_000));
     const image=inspectImage(buffer,MAX_OUTPUT);
     checkRasterIntegrity(buffer,image);
     verifyDimensions(source,image,max);
     return {...image,buffer};
   } catch {
-    fail(422,'invalid_image','Image could not be verified after conversion');
+    fail(503,'media_optimization_unavailable','Image processing temporarily unavailable');
   }
 }
 

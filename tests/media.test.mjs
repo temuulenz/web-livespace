@@ -1,3 +1,4 @@
+import {readMediaUpload,withMediaUpload} from '../cloudflare/media-upload.mjs';
 import {after,before,test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile,writeFile,mkdtemp,rm} from 'node:fs/promises';
@@ -35,7 +36,7 @@ const localImages={input(stream){return {transform({width,height,fit}){
     try {output=await sharp(input,{failOn:'warning'}).rotate().resize({
       width,height,fit:'inside',withoutEnlargement:true
     }).webp({quality}).toBuffer();}
-    catch {throw Object.assign(Error('Local decode failed'),{status:422});}
+    catch {throw Object.assign(Error('IMAGES_TRANSFORM_ERROR 9516: Could not resize the image: error during decoding: Error while decoding the PNG image.'),{code:9516});}
     return {response:()=>new Response(output,{headers:{'Content-Type':format}})};
   }};
 }};}};
@@ -164,6 +165,49 @@ function webpChunk(tag,bytes) {
   bytes.copy(chunk,8);
   return chunk;
 }
+
+test('only the confirmed Images decoder error is an invalid image',async()=>{
+  const message='IMAGES_TRANSFORM_ERROR 9516: Could not resize the image: error during decoding: Error while decoding the PNG image.';
+  for(const [error,status] of [
+    [Object.assign(Error(message),{code:9516}),422],
+    [Object.assign(Error('Internal failure'),{code:9516,status:503}),503],
+    [Object.assign(Error('Bad upstream request'),{status:422}),503],
+    [Object.assign(Error(message),{code:9999}),503]
+  ]) {
+    const images={input(){throw error;}};
+    const response=await request(cover,'PUT',{image:image()},'owner',{...env,IMAGES:images});
+    const result=await data(response,status);
+    assert.equal(result.error.code,status===422?'invalid_image':'media_optimization_unavailable');
+    assert.equal(JSON.stringify(result).includes(message),false);
+    assert.equal(await usage(),0);
+  }
+});
+
+test('upload backpressure rejects before reading and releases after failures',async()=>{
+  const req=stream=>new Request('https://local.example/photo',{
+    method:'PUT',headers:{'Content-Type':'application/json'},body:stream,duplex:'half'
+  });
+  const primary=req('{}');
+  let release;
+  const pending=withMediaUpload(primary,()=>new Promise((resolve,reject)=>{release=reject;}));
+  let read=false,cancelled=false;
+  const blocked=req(new ReadableStream({pull(){read=true;},cancel(){cancelled=true;}},{highWaterMark:0}));
+  const response=await withMediaUpload(blocked,()=>assert.fail('Blocked upload entered'));
+  assert.equal(response.status,503);
+  assert.equal(response.headers.get('retry-after'),'2');
+  assert.equal(read,false);
+  assert.equal(cancelled,true);
+  release(Error('provider failure'));
+  await assert.rejects(pending,/provider failure/);
+  const split=Buffer.from('{"name":"Өглөө"}');
+  const recovered=req(new ReadableStream({start(controller){
+    for(const byte of split) controller.enqueue(Uint8Array.of(byte));
+    controller.close();
+  }}));
+  assert.deepEqual(await withMediaUpload(recovered,()=>readMediaUpload(recovered,100)),{name:'Өглөө'});
+  const large=req('{"a":"oversize"}');
+  await assert.rejects(withMediaUpload(large,()=>readMediaUpload(large,4)),{status:413});
+});
 
 test('WebP sanitizer removes EXIF and XMP chunks and their feature flags',async()=>{
   const webp=await sharp(png).webp().toBuffer();

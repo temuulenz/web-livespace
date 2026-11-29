@@ -1,3 +1,4 @@
+import {readMediaUpload,withMediaUpload} from './media-upload.mjs';
 import {optimizeUpload} from './media-optimization.mjs';
 import {authorizedBatch} from '../shared/business/write-authorization.mjs';
 import { readLegacyPhoto,mediaResponse,selectMediaVariant,deliverMedia } from './media.mjs';
@@ -48,40 +49,44 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
   limit(`apply:${req.headers.get('cf-connecting-ip')}`,5,3600000);
   assertWritable(env);
   const enabled=r2Enabled(env);
-  const {form,photos}=validateApplication(await body(req,enabled?IMAGE_JSON_LIMIT:6*1024*1024));
-  const max=enabled?await uploadLimit(db):1048576;
-  const decoded=photos.map(p=>enabled?decodeUpload(p,max):decodePhoto(p,max));
-  if(!enabled) {
-   const old=await first(db,'SELECT COUNT(*) n,COALESCE(SUM(length(bytes)),0) bytes FROM photo_bytes');
-   if(old.n+decoded.length>1000||old.bytes+decoded.reduce((n,p)=>n+p.buffer.length,0)>50*1024*1024)
-    fail(503,'media_budget_exceeded','Legacy image storage budget reached');
-  }
-  const applicationId=id('app'),cafeId=id('cafe'),claimToken=token('lsc_'),t=now();
-  const position=form.lat!=null && form.lng!=null?projectToMap(form.lat,form.lng):{x:null,y:null};
-  const entries=[
-   [`INSERT INTO cafes(id,name,status,data_mode,category,district,address,lat,lng,map_x,map_y,hours,phone,contact_name,email,description,tags,total_seats,created_at,updated_at,owner_id) VALUES(?,?,'submitted','live',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,cafeId,form.cafe_name,form.category,form.district,form.address,form.lat,form.lng,position.x,position.y,form.hours,form.phone,form.contact_name,form.email,form.description,JSON.stringify(form.purposes),form.seats,t,t,user?.id || null],
-   ['INSERT INTO applications(id,cafe_id,claim_token_hash,owner_id,form,created_at) VALUES(?,?,?,?,?,?)',applicationId,cafeId,user?null:sha(claimToken),user?.id || null,JSON.stringify(form),t],
-   ["INSERT INTO status_history(cafe_id,to_status,note,at) VALUES(?,'submitted','Хүсэлт илгээгдсэн',?)",cafeId,t]
-  ];
-  const stagedKeys=[];
-  try {
-   for(const [i,source] of decoded.entries()) {
-    const photo=enabled?await optimizeUpload(env,source,'gallery'):source;
-    const photoId=id('pho');
-    entries.push(['INSERT INTO application_photos(id,application_id,file,mime,size,position,created_at) VALUES(?,?,?,?,?,?,?)',photoId,applicationId,photoId,photo.mime,photo.buffer.length,i,t]);
-    if(enabled) {
-     const staged=await stageObject(env,cafeId,'gallery',photo);
-     stagedKeys.push(staged.key);
-     entries.push(...activate(staged.key),['INSERT INTO media_objects(photo_id,cafe_id,object_key,sha256,created_at) VALUES(?,?,?,?,?)',photoId,cafeId,staged.key,staged.hash,t]);
-    } else entries.push(['INSERT INTO photo_bytes(photo_id,bytes) VALUES(?,?)',photoId,photo.buffer]);
+  const submit=async()=>{
+   const input=enabled?await readMediaUpload(req,IMAGE_JSON_LIMIT):await body(req,6*1024*1024);
+   const {form,photos}=validateApplication(input);
+   const max=enabled?await uploadLimit(db):1048576;
+   const decoded=photos.map(p=>enabled?decodeUpload(p,max):decodePhoto(p,max));
+   if(!enabled) {
+    const old=await first(db,'SELECT COUNT(*) n,COALESCE(SUM(length(bytes)),0) bytes FROM photo_bytes');
+    if(old.n+decoded.length>1000||old.bytes+decoded.reduce((n,p)=>n+p.buffer.length,0)>50*1024*1024)
+     fail(503,'media_budget_exceeded','Legacy image storage budget reached');
    }
-   if(user?.role==='user')entries.push(["UPDATE users SET role='owner' WHERE id=?",user.id]);
-   if(user)await authorizedBatch({batch:entries=>batch(db,entries)},fail,user,null,'user',entries);else await batch(db,entries);
-  } catch(error) {
-   for(const key of stagedKeys) await discardStage(env,key);
-   throw error;
-  }
-  return json({application_id:applicationId,cafe_id:cafeId,claim_token:user?null:claimToken,status:'submitted'},201);
+   const applicationId=id('app'),cafeId=id('cafe'),claimToken=token('lsc_'),t=now();
+   const position=form.lat!=null && form.lng!=null?projectToMap(form.lat,form.lng):{x:null,y:null};
+   const entries=[
+    [`INSERT INTO cafes(id,name,status,data_mode,category,district,address,lat,lng,map_x,map_y,hours,phone,contact_name,email,description,tags,total_seats,created_at,updated_at,owner_id) VALUES(?,?,'submitted','live',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,cafeId,form.cafe_name,form.category,form.district,form.address,form.lat,form.lng,position.x,position.y,form.hours,form.phone,form.contact_name,form.email,form.description,JSON.stringify(form.purposes),form.seats,t,t,user?.id || null],
+    ['INSERT INTO applications(id,cafe_id,claim_token_hash,owner_id,form,created_at) VALUES(?,?,?,?,?,?)',applicationId,cafeId,user?null:sha(claimToken),user?.id || null,JSON.stringify(form),t],
+    ["INSERT INTO status_history(cafe_id,to_status,note,at) VALUES(?,'submitted','Хүсэлт илгээгдсэн',?)",cafeId,t]
+   ];
+   const stagedKeys=[];
+   try {
+    for(const [i,source] of decoded.entries()) {
+     const photo=enabled?await optimizeUpload(env,source,'gallery'):source;
+     const photoId=id('pho');
+     entries.push(['INSERT INTO application_photos(id,application_id,file,mime,size,position,created_at) VALUES(?,?,?,?,?,?,?)',photoId,applicationId,photoId,photo.mime,photo.buffer.length,i,t]);
+     if(enabled) {
+      const staged=await stageObject(env,cafeId,'gallery',photo);
+      stagedKeys.push(staged.key);
+      entries.push(...activate(staged.key),['INSERT INTO media_objects(photo_id,cafe_id,object_key,sha256,created_at) VALUES(?,?,?,?,?)',photoId,cafeId,staged.key,staged.hash,t]);
+     } else entries.push(['INSERT INTO photo_bytes(photo_id,bytes) VALUES(?,?)',photoId,photo.buffer]);
+    }
+    if(user?.role==='user')entries.push(["UPDATE users SET role='owner' WHERE id=?",user.id]);
+    if(user)await authorizedBatch({batch:entries=>batch(db,entries)},fail,user,null,'user',entries);else await batch(db,entries);
+   } catch(error) {
+    for(const key of stagedKeys) await discardStage(env,key);
+    throw error;
+   }
+   return json({application_id:applicationId,cafe_id:cafeId,claim_token:user?null:claimToken,status:'submitted'},201);
+  };
+  return enabled?withMediaUpload(req,submit):submit();
  }
  if((p==='/api/v1/auth/register-owner' || p==='/api/v1/applications/claim') && req.method==='POST') {
   const x=await body(req);const app=typeof x.claim_token==='string'?await first(db,'SELECT * FROM applications WHERE claim_token_hash=?',sha(x.claim_token)):null;
@@ -125,25 +130,27 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
     await deleteRetired(env,photo.object_key);
     return json({deleted:true});
    }
-   const input=await body(req,IMAGE_JSON_LIMIT);
-   if(Object.keys(input).some(key=>key!=='image')) fail(422,'validation_failed','Invalid image fields');
-   const assertions=ownerAssertion(photo.cafe_id,user,scope);
-   const uploaded=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),'gallery',assertions);
-   const staged=await stageObject(env,photo.cafe_id,'gallery',uploaded,assertions);
-   try {
-    await ownerBatch(db,photo.cafe_id,user,scope,[
-     ...activate(staged.key),
-     ['UPDATE media_objects SET object_key=?,sha256=? WHERE photo_id=? AND object_key=?',
-      staged.key,staged.hash,photoId,photo.object_key],changed(),
-     ['UPDATE application_photos SET mime=?,size=? WHERE id=?',uploaded.mime,staged.size,photoId],
-     audit(photo.cafe_id,user,'application.media.write',photoId)
-    ]);
-   } catch(error) {
-    await discardStage(env,staged.key);
-    throw error;
-   }
-   await deleteRetired(env,photo.object_key);
-   return json({id:photoId,url:p},200,{ETag:'"'+staged.hash+'"'});
+   return withMediaUpload(req,async()=>{
+    const input=await readMediaUpload(req,IMAGE_JSON_LIMIT);
+    if(Object.keys(input).some(key=>key!=='image')) fail(422,'validation_failed','Invalid image fields');
+    const assertions=ownerAssertion(photo.cafe_id,user,scope);
+    const uploaded=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),'gallery',assertions);
+    const staged=await stageObject(env,photo.cafe_id,'gallery',uploaded,assertions);
+    try {
+     await ownerBatch(db,photo.cafe_id,user,scope,[
+      ...activate(staged.key),
+      ['UPDATE media_objects SET object_key=?,sha256=? WHERE photo_id=? AND object_key=?',
+       staged.key,staged.hash,photoId,photo.object_key],changed(),
+      ['UPDATE application_photos SET mime=?,size=? WHERE id=?',uploaded.mime,staged.size,photoId],
+      audit(photo.cafe_id,user,'application.media.write',photoId)
+     ]);
+    } catch(error) {
+     await discardStage(env,staged.key);
+     throw error;
+    }
+    await deleteRetired(env,photo.object_key);
+    return json({id:photoId,url:p},200,{ETag:'"'+staged.hash+'"'});
+   });
   }
   if(r2Enabled(env) && new URL(req.url).searchParams.get('variant')==='thumbnail') {
    const variant=await selectMediaVariant(req,env,photo);

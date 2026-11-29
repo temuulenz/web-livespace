@@ -1,3 +1,4 @@
+import {readMediaUpload,withMediaUpload} from './media-upload.mjs';
 import {optimizeUpload} from './media-optimization.mjs';
 import {all,body,fail,first,id,json,now,sha} from './core.mjs';
 import {deliverMedia,invalidateMedia,selectMediaVariant} from './media.mjs';
@@ -36,43 +37,46 @@ export async function cafeMediaRoute(req,env,user,ctx,limit) {
   limit('cafe-media:'+user.id,30,60000);
   assertWritable(env);
   bucket(env);
-  const input=await body(req,m==='DELETE'?2048:IMAGE_JSON_LIMIT);
-  if(Object.keys(input).some(k=>!(m==='DELETE'?['version']:['image','position','version']).includes(k))
-    || (input.position!==undefined && (!Number.isSafeInteger(input.position)||input.position<0||input.position>100000))) {
-    fail(422,'validation_failed','Invalid image fields');
-  }
-  if(!current && (m==='DELETE'||(kind==='gallery'&&m==='PUT'))) fail(404,'not_found','Image not found');
-  if((current && input.version!==sha(current.object_key))||(!current && input.version!==undefined)) fail(409,'version_conflict','Supply the current image version');
-  if(m==='DELETE') {
-    await ownerBatch(db,cafe,user,scope,[
-      ['DELETE FROM cafe_images WHERE cafe_id=? AND id=? AND object_key=?',cafe,current.id,current.object_key],
-      changed(),audit(cafe,user,'cafe.media.delete',current.id)
-    ]);
-    await invalidateMedia(req,ctx,current.object_key);
-    await deleteRetired(env,current.object_key);
-    return json({deleted:true});
-  }
-  const assertions=ownerAssertion(cafe,user,scope);
-  const photo=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),kind,assertions);
-  const staged=await stageObject(env,cafe,kind,photo,assertions);
-  const image=current?.id || id('photo'),position=input.position??current?.position??0;
-  try {
-    await ownerBatch(db,cafe,user,scope,[
-      ...activate(staged.key),
-      current
-        ? ['UPDATE cafe_images SET mime=?,position=?,object_key=?,updated_at=? WHERE id=? AND cafe_id=? AND object_key=?',
-            photo.mime,position,staged.key,now(),image,cafe,current.object_key]
-        : ['INSERT INTO cafe_images(id,cafe_id,kind,position,mime,object_key,updated_at) VALUES(?,?,?,?,?,?,?)',
-            image,cafe,kind,position,photo.mime,staged.key,now()],
-      changed(),audit(cafe,user,'cafe.media.write',image)
-    ]);
-  } catch(error) {
-    await discardStage(env,staged.key);
-    if(/cafe_images\.cafe_id/.test(error.message)) fail(409,'version_conflict','Image changed. Please retry.');
-    throw error;
-  }
-  await invalidateMedia(req,ctx,current?.object_key);
-  await deleteRetired(env,current?.object_key);
-  return json({image:{id:image,kind,position,mime:photo.mime,version:sha(staged.key),
-    url:base+'/'+kind+(kind==='gallery'?'/'+image:'')}},current?200:201);
+  const mutate=async()=>{
+    const input=m==='DELETE'?await body(req,2048):await readMediaUpload(req,IMAGE_JSON_LIMIT);
+    if(Object.keys(input).some(k=>!(m==='DELETE'?['version']:['image','position','version']).includes(k))
+      || (input.position!==undefined && (!Number.isSafeInteger(input.position)||input.position<0||input.position>100000))) {
+      fail(422,'validation_failed','Invalid image fields');
+    }
+    if(!current && (m==='DELETE'||(kind==='gallery'&&m==='PUT'))) fail(404,'not_found','Image not found');
+    if((current && input.version!==sha(current.object_key))||(!current && input.version!==undefined)) fail(409,'version_conflict','Supply the current image version');
+    if(m==='DELETE') {
+      await ownerBatch(db,cafe,user,scope,[
+        ['DELETE FROM cafe_images WHERE cafe_id=? AND id=? AND object_key=?',cafe,current.id,current.object_key],
+        changed(),audit(cafe,user,'cafe.media.delete',current.id)
+      ]);
+      await invalidateMedia(req,ctx,current.object_key);
+      await deleteRetired(env,current.object_key);
+      return json({deleted:true});
+    }
+    const assertions=ownerAssertion(cafe,user,scope);
+    const photo=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),kind,assertions);
+    const staged=await stageObject(env,cafe,kind,photo,assertions);
+    const image=current?.id || id('photo'),position=input.position??current?.position??0;
+    try {
+      await ownerBatch(db,cafe,user,scope,[
+        ...activate(staged.key),
+        current
+          ? ['UPDATE cafe_images SET mime=?,position=?,object_key=?,updated_at=? WHERE id=? AND cafe_id=? AND object_key=?',
+              photo.mime,position,staged.key,now(),image,cafe,current.object_key]
+          : ['INSERT INTO cafe_images(id,cafe_id,kind,position,mime,object_key,updated_at) VALUES(?,?,?,?,?,?,?)',
+              image,cafe,kind,position,photo.mime,staged.key,now()],
+        changed(),audit(cafe,user,'cafe.media.write',image)
+      ]);
+    } catch(error) {
+      await discardStage(env,staged.key);
+      if(/cafe_images\.cafe_id/.test(error.message)) fail(409,'version_conflict','Image changed. Please retry.');
+      throw error;
+    }
+    await invalidateMedia(req,ctx,current?.object_key);
+    await deleteRetired(env,current?.object_key);
+    return json({image:{id:image,kind,position,mime:photo.mime,version:sha(staged.key),
+      url:base+'/'+kind+(kind==='gallery'?'/'+image:'')}},current?200:201);
+  };
+  return m==='DELETE'?mutate():withMediaUpload(req,mutate);
 }

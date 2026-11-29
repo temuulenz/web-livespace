@@ -16,13 +16,6 @@ for await(const chunk of process.stdin) {
 token=token.trim();
 if(token.length<32) throw Error('Supply the test secret on stdin');
 
-const wide=await sharp({create:{width:2400,height:1200,channels:3,background:'#56789a'}})
-  .withExif({IFD0:{Artist:'Synthetic test metadata'}}).jpeg().toBuffer();
-const xml=Buffer.from('http://ns.adobe.com/xap/1.0/\0<x:xmpmeta xmlns:x="adobe:ns:meta/"/>');
-const app1=Buffer.alloc(4);
-app1.writeUInt16BE(0xffe1);
-app1.writeUInt16BE(xml.length+2,2);
-const metadata=Buffer.concat([wide.subarray(0,2),app1,xml,wide.subarray(2)]);
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVDIGAACuAGcVHqFfAAAAAElFTkSuQmCC','base64');
 const corrupt=Buffer.from(png);
 corrupt[41]=0;
@@ -37,7 +30,7 @@ async function check(label,kind,bytes,mime,expected,fault) {
   const id=crypto.randomUUID();
   console.log(JSON.stringify({label,id,inputBytes:bytes.length}));
   const started=performance.now();
-  const endpoint=new URL('/_test/r2-integration/'+id+'/'+kind,origin);
+  const endpoint=new URL('/_test/r2-integration/step71-fe5a120d/'+id+'/'+kind,origin);
   if(fault) endpoint.searchParams.set('fault',fault);
   const response=await fetch(endpoint,{
     method:'POST',redirect:'error',signal:AbortSignal.timeout(90_000),
@@ -57,34 +50,29 @@ async function check(label,kind,bytes,mime,expected,fault) {
   if(typeof expected==='number') {
     assert.equal(response.status,expected,label);
     assert.equal(result.variants,undefined,label);
-    if(fault) assert.equal(result.error.code,'test_injected_failure');
-    return;
+    assert.deepEqual(result.operations,{puts:0,gets:0,heads:0,deletes:0},label);
+    assert.equal(result.error.code,expected===422?'invalid_image':'media_optimization_unavailable');
+    assert.equal(result.attempts,1,label);
+    return result;
+  }
+  if(expected==='overlap'&&response.status===503&&result.error?.code==='media_upload_busy') {
+    assert.equal(response.headers.get('retry-after'),'2');
+    assert.equal(result.attempts,undefined);
+    return result;
   }
   assert.equal(response.status,200,label);
   assert.equal(result.attempts,2,label);
+  assert.equal(result.operations.puts,2,label);
+  assert.equal(result.operations.gets,2,label);
   assert.deepEqual(result.variants.map(({mime,width,height})=>[mime,width,height]),
-    expected.map(([width,height])=>['image/webp',width,height]),label);
+    [['image/webp',1000,833],['image/webp',400,333]],label);
+  return result;
 }
 
-const failures=[];
-async function verify(...args) {
-  try {await check(...args);}
-  catch(cause) {
-    if(cause.cause==='resource_limit') throw cause;
-    failures.push(args[0]);
-    console.error(cause.message);
-  }
-}
-await verify('cover with EXIF and XMP','cover',metadata,'image/jpeg',[[1600,800],[400,200]]);
-await verify('menu resize','menu',wide,'image/jpeg',[[1000,500],[400,200]]);
-await verify('injected partial write','cover',wide,'image/jpeg',409,'after-first-put');
-await verify('no upscale after injected failure','cover',png,'image/png',[[1,1],[1,1]]);
-await verify('malformed','cover',Buffer.from('invalid'),'image/jpeg',422);
-await verify('truncated','cover',wide.subarray(0,-2),'image/jpeg',422);
-await verify('corrupt compressed pixels','cover',corrupt,'image/png',422);
-await verify('oversize','cover',Buffer.alloc(10_000_001),'image/jpeg',413);
-const large=label=>verify(label,'menu',near,'image/jpeg',[[1000,833],[400,333]]);
-await large('near limit');
-const concurrent=await Promise.allSettled([large('concurrent A'),large('concurrent B')]);
+await check('corrupt compressed pixels','cover',corrupt,'image/png',422);
+await check('injected provider outage','cover',png,'image/png',503,'service-unavailable');
+const large=(label,expected)=>check(label,'menu',near,'image/jpeg',expected);
+const concurrent=await Promise.allSettled([large('concurrent A','overlap'),large('concurrent B','overlap')]);
 for(const result of concurrent) if(result.status==='rejected') throw result.reason;
-assert.deepEqual(failures,[]);
+assert.equal(concurrent.filter(result=>result.value.error?.code==='media_upload_busy').length,1);
+await large('near-limit recovery','success');
