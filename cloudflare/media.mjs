@@ -32,6 +32,14 @@ export async function invalidateMedia(req,ctx,key) {
   }
 }
 
+export async function selectMediaVariant(req,env,photo) {
+  if(new URL(req.url).searchParams.get('variant')!=='thumbnail') return photo;
+  const thumbnail=photo.object_key&&await first(env.DB,
+    "SELECT object_key,size,sha256 FROM r2_media_objects WHERE parent_key=? AND state='active'",photo.object_key);
+  if(!thumbnail) fail(404,'not_found','Thumbnail not found');
+  return {...thumbnail,mime:'image/webp'};
+}
+
 // Call only after resolving current publication and the active version in D1.
 export async function deliverMedia(req,env,ctx,photo,isPublic) {
   const descriptor={...photo,visibility:isPublic?'public':'private'};

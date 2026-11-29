@@ -1,5 +1,6 @@
+import {optimizeUpload} from './media-optimization.mjs';
 import {all,body,fail,first,id,json,now,sha} from './core.mjs';
-import {deliverMedia,invalidateMedia} from './media.mjs';
+import {deliverMedia,invalidateMedia,selectMediaVariant} from './media.mjs';
 import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,discardStage,
   IMAGE_JSON_LIMIT,ownerAssertion,ownerBatch,ownerScope,r2Enabled,stageObject,uploadLimit} from './r2-media.mjs';
 
@@ -27,7 +28,7 @@ export async function cafeMediaRoute(req,env,user,ctx,limit) {
     cafe,kind,imageId??null,imageId??null);
   if(read) {
     if(!current) fail(404,'not_found','Image not found');
-    return deliverMedia(req,env,ctx,current,!scopeName);
+    return deliverMedia(req,env,ctx,await selectMediaVariant(req,env,current),!scopeName);
   }
   if(!scope || !kind || !['POST','PUT','DELETE'].includes(m)
     || (m==='POST' && (kind!=='gallery'||imageId))
@@ -51,8 +52,9 @@ export async function cafeMediaRoute(req,env,user,ctx,limit) {
     await deleteRetired(env,current.object_key);
     return json({deleted:true});
   }
-  const photo=decodeUpload(input.image,await uploadLimit(db));
-  const staged=await stageObject(env,cafe,kind,photo,ownerAssertion(cafe,user,scope));
+  const assertions=ownerAssertion(cafe,user,scope);
+  const photo=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),kind,assertions);
+  const staged=await stageObject(env,cafe,kind,photo,assertions);
   const image=current?.id || id('photo'),position=input.position??current?.position??0;
   try {
     await ownerBatch(db,cafe,user,scope,[

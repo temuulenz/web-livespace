@@ -65,43 +65,52 @@ export const audit = (cafe,user,action,id) => [
   crypto.randomUUID(),cafe,user.id,action,id,now()
 ];
 
-export async function stageObject(env,cafe,kind,photo,assertions=[],overrideKey) {
+export async function stageObject(env,cafe,kind,photo,assertions=[]) {
   const storage=bucket(env);
-  const key=overrideKey || mediaKey(cafe,kind,photo.ext), hash=sha(photo.buffer);
+  const key=mediaKey(cafe,kind,photo.ext);
+  const objects=[{key,photo,hash:sha(photo.buffer),parent:null}];
+  if(photo.thumbnail) objects.push({
+    key:mediaKey(cafe,'thumbnails','webp'),photo:photo.thumbnail,hash:sha(photo.thumbnail.buffer),parent:key
+  });
   try {
-    await batch(env.DB,[...assertions,[
-      'INSERT INTO r2_media_objects(object_key,cafe_id,size,sha256,state,created_at) VALUES(?,?,?,?,\'staged\',?)',
-      key,cafe,photo.buffer.length,hash,now()
-    ]]);
+    await batch(env.DB,[...assertions,...objects.map(item=>[
+      `INSERT INTO r2_media_objects(object_key,cafe_id,size,sha256,state,created_at,parent_key) VALUES(?,?,?,?,'staged',?,?)`,
+      item.key,cafe,item.photo.buffer.length,item.hash,now(),item.parent
+    ])]);
   } catch (e) {
     const message=String(e.message)+' '+String(e.cause?.message);
     if (/r2_media_capacity/.test(message)) fail(409,'media_limit','Image storage limit reached');
     if (/malformed JSON/i.test(message)) fail(409,'access_changed','Authentication or permissions changed. Please retry.');
     throw e;
   }
-  // R2 verifies the supplied checksum during PUT. HEAD independently confirms the stored bytes metadata.
-  // Leave the reservation on an uncertain R2 write for controlled reconciliation.
-  await r2Call(()=>storage.put(key,photo.buffer,{
-    sha256:hash,httpMetadata:{contentType:photo.mime},customMetadata:{sha256:hash},storageClass:'Standard'
-  }));
-  const stored=await r2Call(()=>storage.head(key));
-  if (!stored || stored.size!==photo.buffer.length || stored.httpMetadata?.contentType!==photo.mime
-      || stored.customMetadata?.sha256!==hash) unavailable();
-  return {key,hash,size:photo.buffer.length};
+  // Leave both reservations on an uncertain write for controlled reconciliation.
+  for(const item of objects) {
+    const {buffer,mime}=item.photo;
+    await r2Call(()=>storage.put(item.key,buffer,{
+      sha256:item.hash,httpMetadata:{contentType:mime},customMetadata:{sha256:item.hash},storageClass:'Standard'
+    }));
+    const stored=await r2Call(()=>storage.head(item.key));
+    if (!stored || stored.size!==buffer.length || stored.httpMetadata?.contentType!==mime
+        || stored.customMetadata?.sha256!==item.hash) unavailable();
+  }
+  return {key,hash:objects[0].hash,size:photo.buffer.length,mime:photo.mime};
 }
 export const activate = key => [
   ["UPDATE r2_media_objects SET state='active' WHERE object_key=? AND state='staged'",key],
-  changed()
+  changed(),
+  ["UPDATE r2_media_objects SET state='active' WHERE parent_key=? AND state='staged'",key]
 ];
 
 export async function deleteRetired(env,key) {
   if (!key) return;
   const db=env.DB;
-  const row=await first(db,"SELECT object_key FROM r2_media_objects WHERE object_key=? AND state='retired'",key);
-  if (!row) return;
-  if (!managedKey.test(key) && !legacyKey.test(key)) unavailable();
-  await r2Call(()=>bucket(env).delete(key));
-  await run(db,"DELETE FROM r2_media_objects WHERE object_key=? AND state='retired'",key);
+  const rows=await all(db,`SELECT object_key FROM r2_media_objects
+    WHERE state='retired' AND (object_key=? OR parent_key=?) ORDER BY parent_key IS NULL`,key,key);
+  if(!rows.length) return;
+  const keys=rows.map(row=>row.object_key);
+  if(keys.some(key=>!managedKey.test(key)&&!legacyKey.test(key))) unavailable();
+  await r2Call(()=>bucket(env).delete(keys));
+  await batch(db,keys.map(key=>["DELETE FROM r2_media_objects WHERE object_key=? AND state='retired'",key]));
 }
 
 export async function discardStage(env,key) {

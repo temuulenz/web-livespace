@@ -1,5 +1,6 @@
+import {optimizeUpload} from './media-optimization.mjs';
 import {fail,first,id,now,sha} from './core.mjs';
-import {deliverMedia,invalidateMedia} from './media.mjs';
+import {deliverMedia,invalidateMedia,selectMediaVariant} from './media.mjs';
 import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,discardStage,ownerAssertion,
   ownerBatch,ownerScope,unavailable,stageObject,uploadLimit} from './r2-media.mjs';
 
@@ -16,7 +17,7 @@ export async function readMenuMedia(req,env,ctx,cafe,product,user,isPublic) {
     cafe,product,...(!isPublic&&!user.is_super_admin?[user.id]:[]));
   if(!row) fail(404,'not_found','Image not found');
   if(!row.size) unavailable();
-  return deliverMedia(req,env,ctx,row,isPublic);
+  return deliverMedia(req,env,ctx,await selectMediaVariant(req,env,row),isPublic);
 }
 
 export async function mutateMenuMedia(req,env,ctx,menu,cafe,product,user,scope,input) {
@@ -34,11 +35,14 @@ export async function mutateMenuMedia(req,env,ctx,menu,cafe,product,user,scope,i
   }
   let image,staged;
   if(replacing) {
-    const photo=decodeUpload(input.image,await uploadLimit(db)), hash=sha(photo.buffer);
+    const assertions=ownerAssertion(cafe,user,scope);
+    const photo=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),'menu',assertions);
+    const hash=sha(photo.buffer);
     image=await first(db,`SELECT i.id FROM menu_images i JOIN r2_media_objects r USING(object_key)
-      WHERE i.cafe_id=? AND i.sha256=? AND i.ready=1 AND r.state='active'`,cafe,hash);
+      WHERE i.cafe_id=? AND i.sha256=? AND i.ready=1 AND r.state='active'
+        AND EXISTS(SELECT 1 FROM r2_media_objects t WHERE t.parent_key=r.object_key AND t.state='active')`,cafe,hash);
     if(!image) {
-      staged=await stageObject(env,cafe,'menu',photo,ownerAssertion(cafe,user,scope));
+      staged=await stageObject(env,cafe,'menu',photo,assertions);
       image={id:id('image'),photo};
     }
   }

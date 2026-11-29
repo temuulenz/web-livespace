@@ -1,4 +1,4 @@
-import {all,body,fail,first,guard,json,sha} from './core.mjs';
+import {all,body,fail,first,guard,json,now,sha} from './core.mjs';
 import {mediaInventory,migrateImage,migrationKinds} from './media-migration.mjs';
 import {bucket,deleteRetired,discardStage,legacyKey,managedKey,mediaFrozen,ownerBatch,
   r2Call,r2Enabled} from './r2-media.mjs';
@@ -26,7 +26,7 @@ async function reconcile(env,user,input) {
   const after=typeof input.after==='string'?input.after:'';
   const pageSize=5;
   const candidates=input.journals===false?[]:await all(db,`SELECT object_key,state FROM r2_media_objects
-    WHERE object_key>? AND (state='retired' OR (state='staged' AND created_at<?))
+    WHERE parent_key IS NULL AND object_key>? AND (state='retired' OR (state='staged' AND created_at<?))
     ORDER BY object_key LIMIT ?`,after,cutoff,pageSize);
   const actions=[];
   for(const row of candidates) {
@@ -71,7 +71,9 @@ export async function mediaAdminRoute(req,env,user,limit) {
   if(route==='usage' && method==='GET') {
     const settings=await first(db,'SELECT upload_bytes,cafe_bytes,global_bytes,warning_percent FROM r2_media_settings');
     const scopes=await all(db,'SELECT scope,bytes FROM r2_media_usage ORDER BY scope');
-    return json({settings,scopes:scopes.map(entry=>({...entry,
+    const month=now().slice(0,7);
+    const transformations=await first(db,'SELECT attempts FROM r2_media_transform_usage WHERE month=?',month);
+    return json({settings,transformations:{month,attempts:transformations?.attempts??0,limit:4000},scopes:scopes.map(entry=>({...entry,
       warning:entry.bytes>=Math.ceil((entry.scope?settings.cafe_bytes:settings.global_bytes)*settings.warning_percent/100)}))});
   }
   if(route==='usage' && method==='PUT') {

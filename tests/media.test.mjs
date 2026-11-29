@@ -5,6 +5,11 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync,spawn} from 'node:child_process';
 import {createServer} from 'node:http';
+import sharp from 'sharp';
+import {DatabaseSync} from 'node:sqlite';
+import {optimizeUpload,stripWebpMetadata} from '../cloudflare/media-optimization.mjs';
+import {crc32} from 'node:zlib';
+import {performance} from 'node:perf_hooks';
 import {getPlatformProxy,unstable_dev} from 'wrangler';
 import {decodeImage,inspectImage} from '../shared/image-validation.mjs';
 import {run,first,error,sha,session} from '../cloudflare/core.mjs';
@@ -18,6 +23,22 @@ const jpeg=await readFile(new URL('fixtures/upload-valid.jpg',import.meta.url));
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMQVDIGAACuAGcVHqFfAAAAAElFTkSuQmCC','base64');
 const image=(bytes=jpeg,mime='image/jpeg')=>'data:'+mime+';base64,'+bytes.toString('base64');
 const photo={...inspectImage(jpeg),buffer:jpeg};
+// Contract double backed by a strict local decoder. Workerd's separate test
+// below exercises the actual Wrangler Images emulator.
+const localImages={input(stream){return {transform({width,height,fit}){
+  assert.equal(fit,'scale-down');
+  return {async output({format,quality,anim}){
+    assert.equal(format,'image/webp');
+    assert.equal(anim,false);
+    const input=Buffer.from(await new Response(stream).arrayBuffer());
+    let output;
+    try {output=await sharp(input,{failOn:'warning'}).rotate().resize({
+      width,height,fit:'inside',withoutEnlargement:true
+    }).webp({quality}).toBuffer();}
+    catch {throw Object.assign(Error('Local decode failed'),{status:422});}
+    return {response:()=>new Response(output,{headers:{'Content-Type':format}})};
+  }};
+}};}};
 const clock='2026-01-01T00:00:00.000Z';
 const cookies={owner:'owner-session',other:'other-session',root:'root-session',admin:'admin-session'};
 let env,proxy,dir;
@@ -64,7 +85,7 @@ before(async()=>{
   const config=join(dir,'bindings.json');
   await writeFile(config,JSON.stringify({name:'livespace',d1_databases,r2_buckets,compatibility_date}));
   proxy=await getPlatformProxy({configPath:config,persist:{path:join(dir,'v3')},remoteBindings:false});
-  env={...proxy.env,LS_R2_MEDIA_ENABLED:'1',LS_MEDIA_MAINTENANCE:'0'};
+  env={...proxy.env,IMAGES:localImages,LS_R2_MEDIA_ENABLED:'1',LS_MEDIA_MAINTENANCE:'0'};
   for(const [actor,key] of Object.entries(cookies)) {
     await run(env.DB,'INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES(?,?,?,?,?,?)',
       actor,actor==='root'?'temuulenbayarjargal@icloud.com':actor+'@example.com','fixture',actor,
@@ -95,6 +116,70 @@ test('raster validation rejects MIME spoofing, truncated and executable inputs',
   assert.throws(()=>mediaKey('a','gallery','html'));
 });
 
+test('Phase 12 migrations also apply cleanly after the historical 0015/0016 schema',async()=>{
+  const db=new DatabaseSync(':memory:');
+  try {
+    const files=(await (await import('node:fs/promises')).readdir('cloudflare/migrations')).sort();
+    for(const file of files.filter(name=>name<'0015')) db.exec(await readFile('cloudflare/migrations/'+file,'utf8'));
+    for(const file of ['0015_platform_settings.sql','0016_cafe_photos.sql'])
+      db.exec(execFileSync('git',['show','91b5f3a:cloudflare/migrations/'+file],{encoding:'utf8'}));
+    for(const file of files.filter(name=>name>='0017')) db.exec(await readFile('cloudflare/migrations/'+file,'utf8'));
+    assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name IN ('cafe_photos','r2_media_objects','r2_media_transform_usage')").get().n,3);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);
+  } finally {db.close();}
+});
+
+test('decoding validates input and the bounded WebP outputs preserve geometry',async()=>{
+  const input=await sharp({create:{width:2400,height:1200,channels:3,background:'#347ae0'}}).png().toBuffer();
+  const source={...inspectImage(input),buffer:input};
+  const started=process.cpuUsage();
+  const main=await optimizeUpload(env,source,'cover');
+  const menuImage=await optimizeUpload(env,source,'menu');
+  const cpu=process.cpuUsage(started);
+  console.log(`Node/sharp contract double, 4 outputs: ${Math.round((cpu.user+cpu.system)/1000)} ms process CPU, ${process.resourceUsage().maxRSS} KiB whole-process peak RSS`);
+  for(const [result,w,h] of [[main,1600,800],[menuImage,1000,500],[main.thumbnail,400,200]]) {
+    assert.equal(result.mime,'image/webp');
+    assert.deepEqual([result.width,result.height],[w,h]);
+    const decoded=await sharp(result.buffer,{failOn:'warning'}).metadata();
+    assert.equal(decoded.format,'webp');
+    assert.equal(decoded.exif,undefined);
+    assert.equal(decoded.xmp,undefined);
+  }
+  const huge=await sharp({create:{width:5000,height:4100,channels:3,background:'red'}}).png().toBuffer();
+  assert.equal((await request(cover,'PUT',{image:image(huge,'image/png')},'owner')).status,422);
+  const tooManyBytes=Buffer.alloc(10_000_001);
+  assert.equal((await request(cover,'PUT',{image:image(tooManyBytes)},'owner')).status,413);
+  const corrupt=Buffer.from(png);
+  // Break the zlib stream and repair the CRC to exercise the decode gate.
+  corrupt[41]=0;
+  corrupt.writeUInt32BE(crc32(corrupt.subarray(37,53)),53);
+  assert.equal(inspectImage(corrupt).mime,'image/png');
+  assert.equal((await request(cover,'PUT',{image:image(corrupt,'image/png')},'owner')).status,422);
+});
+
+function webpChunk(tag,bytes) {
+  const chunk=Buffer.alloc(8+bytes.length+(bytes.length%2));
+  chunk.write(tag);
+  chunk.writeUInt32LE(bytes.length,4);
+  bytes.copy(chunk,8);
+  return chunk;
+}
+
+test('WebP sanitizer removes EXIF and XMP chunks and their feature flags',async()=>{
+  const webp=await sharp(png).webp().toBuffer();
+  const header=Buffer.from(webp.subarray(0,12));
+  const flags=Buffer.alloc(10);
+  flags[0]=0x0c;
+  const infected=Buffer.concat([header,webpChunk('VP8X',flags),webp.subarray(12),
+    webpChunk('EXIF',Buffer.from('private EXIF')),webpChunk('XMP ',Buffer.from('private XMP'))]);
+  infected.writeUInt32LE(infected.length-8,4);
+  const cleaned=stripWebpMetadata(infected);
+  assert.equal(cleaned[20]&0x0c,0);
+  assert.equal(cleaned.includes(Buffer.from('private')),false);
+  assert.deepEqual(await sharp(cleaned,{failOn:'warning'}).raw().toBuffer(),
+    await sharp(webp,{failOn:'warning'}).raw().toBuffer());
+});
+
 test('cover and gallery mutations preserve IDs, enforce permissions and clean up replaced objects',async()=>{
   assert.equal((await request(cover,'PUT',{image:image()},'other')).status,404);
   assert.equal((await request('/admin/cafes/a/images/cover','PUT',{image:image()},'admin')).status,403);
@@ -106,20 +191,27 @@ test('cover and gallery mutations preserve IDs, enforce permissions and clean up
   const {image:created}=await data(await request(cover,'PUT',{image:image()},'owner'),201);
   const publicCover='/cafes/a/images/cover';
   const before=await request(publicCover);
-  assert.equal(before.headers.get('content-type'),'image/jpeg');
-  assert.equal(Number(before.headers.get('content-length')),jpeg.length);
+  assert.equal(before.headers.get('content-type'),'image/webp');
   assert.equal(before.headers.get('cache-control'),'public, max-age=0, must-revalidate');
-  assert.deepEqual(Buffer.from(await before.arrayBuffer()),jpeg);
+  assert.equal(inspectImage(Buffer.from(await before.arrayBuffer())).mime,'image/webp');
+  const thumb=await request(publicCover+'?variant=thumbnail');
+  assert.equal(thumb.status,200);
+  assert.equal(thumb.headers.get('content-type'),'image/webp');
   const oldKey=(await first(env.DB,'SELECT object_key FROM cafe_images WHERE id=?',created.id)).object_key;
+  const child=(await first(env.DB,'SELECT object_key FROM r2_media_objects WHERE parent_key=?',oldKey)).object_key;
+  const unavailableImages={...env,IMAGES:{input(){throw Error('provider down');}}};
+  assert.equal((await request(cover,'PUT',{image:image(png,'image/png'),version:created.version},'owner',unavailableImages)).status,503);
+  assert.equal((await request(publicCover)).headers.get('etag'),before.headers.get('etag'));
   const {image:updated}=await data(await request('/admin/cafes/a/images/cover','PUT',{
     image:image(png,'image/png'),version:created.version
   },'root'));
   assert.equal(updated.id,created.id);
   assert.notEqual(updated.version,created.version);
   assert.equal(await env.MEDIA_BUCKET.head(oldKey),null);
+  assert.equal(await env.MEDIA_BUCKET.head(child),null);
   const newer=await request(publicCover,'GET',null,null,env,{'if-none-match':before.headers.get('etag')});
   assert.equal(newer.status,200);
-  assert.deepEqual(Buffer.from(await newer.arrayBuffer()),png);
+  assert.equal(inspectImage(Buffer.from(await newer.arrayBuffer())).mime,'image/webp');
   const conditional=await request(publicCover,'GET',null,null,env,{'if-none-match':'W/'+newer.headers.get('etag')});
   assert.equal(conditional.status,304);
   const {image:g}=await data(await request(gallery,'POST',{image:image(),position:7},'owner'),201);
@@ -145,7 +237,7 @@ test('menu URLs stay stable, public cache follows publication and version, and p
     response=await request(publicMenu);
     assert.equal(response.status,200);
     const etag=response.headers.get('etag');
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()),jpeg);
+    assert.equal(inspectImage(Buffer.from(await response.arrayBuffer())).mime,'image/webp');
     await Promise.all(waitUntil.splice(0));
     const outage=failR2(['get']);
     assert.equal((await request(publicMenu,'GET',null,null,outage)).status,200);
@@ -158,7 +250,7 @@ test('menu URLs stay stable, public cache follows publication and version, and p
     item=(await data(await request(menu,'PUT',{version:item.version,image:image(png,'image/png')},'owner'))).item;
     const newer=await request(publicMenu,'GET',null,null,env,{'if-none-match':etag});
     assert.equal(newer.status,200);
-    assert.equal(newer.headers.get('content-type'),'image/png');
+    assert.equal(newer.headers.get('content-type'),'image/webp');
     await Promise.all(waitUntil.splice(0));
     await data(await request(menu,'DELETE',{version:item.version},'owner'));
     assert.equal((await request(publicMenu,'GET',null,null,outage)).status,404);
@@ -193,10 +285,12 @@ test('failed PUT and permanent DELETE are isolated, and journals can be retried'
   assert.equal((await request(cover,'DELETE',{version:created.version},'owner',failR2(['delete']))).status,503);
   assert.equal((await request('/cafes/a/images/cover')).status,404);
   assert.equal((await request('/cafes/a/menu')).status,200);
-  assert.equal(await usage(),2*jpeg.length);
+  const charged=await usage();
+  assert.ok(charged>0);
+  assert.equal((await first(env.DB,'SELECT count(*) n FROM r2_media_objects')).n,4);
   const dry=await data(await request('/admin/media/reconcile','POST',{dry_run:true,scan:true},'root'));
   assert.deepEqual(dry.actions.map(x=>x.state).sort(),['retired','staged']);
-  assert.equal(await usage(),2*jpeg.length);
+  assert.equal(await usage(),charged);
   await data(await request('/admin/media/reconcile','POST',{dry_run:false},'root',{...env,LS_MEDIA_MAINTENANCE:'1'}));
   assert.equal(await usage(),0);
 });
@@ -268,11 +362,26 @@ test('migration dry-run, copy, resume, verify and cleanup preserve legacy refere
   const etag=(await request(privateURL,'GET',null,'owner')).headers.get('etag');
   const replacement=await request(privateURL,'PUT',{image:image(png,'image/png')},'owner',env,{'if-match':etag});
   await data(replacement);
-  assert.equal((await request(privateURL,'GET',null,'owner')).headers.get('content-type'),'image/png');
+  assert.equal((await request(privateURL,'GET',null,'owner')).headers.get('content-type'),'image/webp');
   await data(await request(privateURL,'DELETE',null,'owner',env,{'if-match':replacement.headers.get('etag')}));
   assert.equal((await request(privateURL,'GET',null,'owner')).status,404);
   await data(await request('/admin/media/probe','POST',{},'root'));
   assert.equal((await env.MEDIA_BUCKET.list({prefix:'_test/r2-integration/'})).objects.length,0);
+});
+
+test('concurrent reservations cap monthly attempts including failed retries',async()=>{
+  const month=new Date().toISOString().slice(0,7);
+  const before=(await first(env.DB,'SELECT attempts FROM r2_media_transform_usage WHERE month=?',month)).attempts;
+  await run(env.DB,'UPDATE r2_media_transform_usage SET attempts=3998 WHERE month=?',month);
+  let calls=0;
+  const binding={...env,IMAGES:{input(){calls++;throw Error('temporary error');}}};
+  try {
+    const results=await Promise.allSettled(Array.from({length:5},()=>optimizeUpload(binding,photo,'cover')));
+    assert.equal(calls,2);
+    assert.equal(results.filter(result=>result.reason?.code==='media_transform_limit').length,3);
+    await assert.rejects(optimizeUpload(binding,photo,'cover'),{code:'media_transform_limit'});
+    assert.equal((await first(env.DB,'SELECT attempts FROM r2_media_transform_usage WHERE month=?',month)).attempts,4000);
+  } finally {await run(env.DB,'UPDATE r2_media_transform_usage SET attempts=? WHERE month=?',before,month);}
 });
 
 test('the actual local Worker serves strict R2 media on existing URLs',async()=>{
@@ -291,15 +400,23 @@ test('the actual local Worker serves strict R2 media on existing URLs',async()=>
     segment.writeUInt16BE(0xffe2);
     segment.writeUInt16BE(60002,2);
     // JPEG application metadata segments can exercise the R2 path above D1's former limit.
-    const large=Buffer.concat([jpeg.subarray(0,2),...Array(18).fill(segment),jpeg.subarray(2)]);
-    assert.ok(large.length>1048576);
+    const wide=await sharp({create:{width:2400,height:1200,channels:3,background:'#5c6894'}}).jpeg().toBuffer();
+    const large=Buffer.concat([wide.subarray(0,2),...Array(166).fill(segment),wide.subarray(2)]);
+    assert.ok(large.length>9_900_000 && large.length<=10_000_000);
+    const started=performance.now();
     const replacement=await fetch(path+menu,{method:'PUT',headers:{...credentials,'content-type':'application/json'},
       body:JSON.stringify({image:image(large),version:item.version})});
     const updated=(await data(replacement)).item;
     const media=await fetch(path+publicMenu);
     assert.equal(media.status,200);
-    assert.equal(Number(media.headers.get('content-length')),large.length);
-    assert.deepEqual(Buffer.from(await media.arrayBuffer()),large);
+    const bytes=Buffer.from(await media.arrayBuffer());
+    assert.equal(Number(media.headers.get('content-length')),bytes.length);
+    const main=inspectImage(bytes);
+    assert.deepEqual([main.mime,main.width,main.height],['image/webp',1000,500]);
+    const thumbnail=await fetch(path+publicMenu+'?variant=thumbnail');
+    const thumb=inspectImage(Buffer.from(await thumbnail.arrayBuffer()));
+    assert.deepEqual([thumb.mime,thumb.width,thumb.height],['image/webp',400,200]);
+    console.log(`Wrangler offline: ${large.length} input bytes, ${bytes.length} primary bytes, ${Math.round(performance.now()-started)} ms upload/read wall time`);
     const revalidated=await fetch(path+publicMenu,{headers:{'if-none-match':media.headers.get('etag')}});
     assert.equal(revalidated.status,304);
     await data(await fetch(path+menu,{method:'DELETE',headers:{...credentials,'content-type':'application/json'},

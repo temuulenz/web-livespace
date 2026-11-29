@@ -1,5 +1,6 @@
+import {optimizeUpload} from './media-optimization.mjs';
 import {authorizedBatch} from '../shared/business/write-authorization.mjs';
-import { readLegacyPhoto,mediaResponse } from './media.mjs';
+import { readLegacyPhoto,mediaResponse,selectMediaVariant,deliverMedia } from './media.mjs';
 import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,discardStage,IMAGE_JSON_LIMIT,ownerAssertion,ownerBatch,ownerScope,readObject,r2Enabled,stageObject,unavailable,uploadLimit} from './r2-media.mjs';
 import { decodeImage } from '../shared/image-validation.mjs';
 import { APIError as HttpError, all, first, run, batch, json, fail, body, now, id, token, sha, credentials, publicUser, guard, session, startSession } from './core.mjs';
@@ -64,7 +65,8 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
   ];
   const stagedKeys=[];
   try {
-   for(const [i,photo] of decoded.entries()) {
+   for(const [i,source] of decoded.entries()) {
+    const photo=enabled?await optimizeUpload(env,source,'gallery'):source;
     const photoId=id('pho');
     entries.push(['INSERT INTO application_photos(id,application_id,file,mime,size,position,created_at) VALUES(?,?,?,?,?,?,?)',photoId,applicationId,photoId,photo.mime,photo.buffer.length,i,t]);
     if(enabled) {
@@ -125,8 +127,9 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
    }
    const input=await body(req,IMAGE_JSON_LIMIT);
    if(Object.keys(input).some(key=>key!=='image')) fail(422,'validation_failed','Invalid image fields');
-   const uploaded=decodeUpload(input.image,await uploadLimit(db));
-   const staged=await stageObject(env,photo.cafe_id,'gallery',uploaded,ownerAssertion(photo.cafe_id,user,scope));
+   const assertions=ownerAssertion(photo.cafe_id,user,scope);
+   const uploaded=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),'gallery',assertions);
+   const staged=await stageObject(env,photo.cafe_id,'gallery',uploaded,assertions);
    try {
     await ownerBatch(db,photo.cafe_id,user,scope,[
      ...activate(staged.key),
@@ -141,6 +144,12 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
    }
    await deleteRetired(env,photo.object_key);
    return json({id:photoId,url:p},200,{ETag:'"'+staged.hash+'"'});
+  }
+  if(r2Enabled(env) && new URL(req.url).searchParams.get('variant')==='thumbnail') {
+   const variant=await selectMediaVariant(req,env,photo);
+   const current=await authorizedPhoto(await session(db,req));
+   if(current.object_key!==photo.object_key) fail(404,'not_found','Photo not found');
+   return deliverMedia(req,env,null,variant,false);
   }
   let bytes;
   if(!r2Enabled(env)) {

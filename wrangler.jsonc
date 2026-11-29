@@ -19,6 +19,7 @@
   "build": {
     "command": "node scripts/cloudflare-assets.mjs"
   },
+  "images": { "binding": "IMAGES" },
   "r2_buckets": [
     { "binding": "MEDIA_BUCKET", "bucket_name": "livespace-media" }
   ],
