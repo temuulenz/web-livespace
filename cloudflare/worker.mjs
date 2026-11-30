@@ -1,3 +1,4 @@
+import {enforceMediaMaintenance} from './r2-media.mjs';
 import {promotionsRoute} from './promotions.mjs';
 import {databaseReady,readinessPayload} from '../shared/readiness.mjs';
 import {authorizedBatch} from '../shared/business/write-authorization.mjs';
@@ -61,6 +62,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  if(m!=='GET' && m!=='HEAD') {
   const origin=req.headers.get('origin');if(origin && origin!==u.origin)fail(403,'bad_origin','Cross-origin request rejected');
  }
+ enforceMediaMaintenance(env,m,p);
  const promotionResponse=await promotionsRoute(req,env,limit);if(promotionResponse)return promotionResponse;
  const reviewResponse=await reviewsRoute(req,env,limit);if(reviewResponse)return reviewResponse;
  const inventoryResponse=await inventoryRoute(req,env,limit);if(inventoryResponse)return inventoryResponse;

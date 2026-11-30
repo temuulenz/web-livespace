@@ -69,6 +69,10 @@ export async function mediaAdminRoute(req,env,user,limit) {
   if(!user.is_super_admin) fail(403,'super_admin_required','Super Admin required');
   limit('media-admin:'+user.id,120,60000);
   const route=match[1],method=req.method,db=env.DB;
+  // The frozen bridge is deployed before Phase 12 migrations.
+  const schema=await first(db,`SELECT count(*) AS n FROM sqlite_schema WHERE type='table'
+    AND name IN ('r2_media_settings','r2_media_transform_usage','r2_media_historical')`);
+  if(schema.n!==3) fail(503,'media_schema_pending','Media migration schema is not installed');
   if(route==='usage' && method==='GET') {
     const settings=await first(db,'SELECT upload_bytes,cafe_bytes,global_bytes,warning_percent FROM r2_media_settings');
     const scopes=await all(db,'SELECT scope,bytes FROM r2_media_usage ORDER BY scope');

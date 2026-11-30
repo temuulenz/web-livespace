@@ -8,7 +8,7 @@
 
 Scrypt keeps the existing format and parameters (N=16384,r=8,p=1,64-byte output). Hash/verify run through internal Durable Object RPC because the Free HTTP Worker CPU limit is too small for password hashing. Credentials are never sent to an external service. Session cookies are HTTP-only, SameSite=Lax and Secure over HTTPS. Device tokens are shown once, stored as SHA-256 hashes, and rechecked per message and authorization sweep.
 
-Public updates use same-origin polling every 10 seconds; private dashboards retain their bounded polling. The existing Node server and SQLite migrations are unchanged. Images are stored privately in D1 with an explicit **1 MiB per-photo limit**, rather than activating R2. Larger photos receive 413; resize them before resubmission. This is suitable only for a small pilot.
+Public updates use same-origin polling every 10 seconds, and private dashboards retain their bounded polling. The November 16 deployment stored images in D1 with a 1 MiB per-photo limit. Phase 12 production uses private R2 and a 10,000,000-byte decoded upload limit. See [Phase 12 R2 production deployment and recovery](#phase-12-r2-production-deployment-and-recovery).
 
 ## Local verification
 
@@ -202,3 +202,13 @@ After the first two verification runs, Wrangler reported D1 size **168 kB**, **1
 ## Phase 7.2 deployment preparation (not deployed)
 
 Review [the current architecture and rollout gates](CLOUDFLARE_ARCHITECTURE.md), [regression report](PHASE7_2_REPORT.md), and [capacity assumptions](FREE_TIER_CAPACITY.md) before using earlier deployment commands. New D1 migrations 0006–0008 are additive; never reseed or replace existing data. BrowserRoom and AnalyticsAggregator add SQLite DO class migrations that must remain in cumulative deployment/recovery history. R2 and KV bindings are intentionally absent, and their flags plus analytics remain off. Creating optional resources, applying remote migrations and deploying each require explicit authorization. The historical recovery config is not a compatible Phase 7.2 rollback package. wrangler.phase72-recovery.jsonc provides a locally dry-run feature shutdown using current code and cumulative DO migrations; it is not a code rollback. Preserve any later-approved R2 read binding, and prepare a reviewed code rollback package before rollout. This documentation is not deployment approval.
+
+## Phase 12 R2 production deployment and recovery
+
+Production media reads use the private R2 binding. The default Wrangler configuration keeps R2 disabled for local use. Keep production automatic deployments disabled until the production build explicitly preserves the reviewed R2 bindings and flags. Check the active version before running older deployment or recovery commands.
+
+Use the frozen R2 version `5d5a74ec-08bf-4be0-9a1a-0aa297d07e23` for immediate recovery. It keeps R2 delivery active and returns 503 for public media mutations. The reviewed writable version is `f6ca7055-405b-4d55-9734-d7cee4d7ba20`. Keep the production D1 database, private bucket, and cumulative Durable Object migrations attached when switching versions.
+
+Legacy binary cleanup uses the authenticated Super Admin migration route in maintenance mode. Verify the exact rows, destination objects, and backup before removing payloads. The application-photo path deletes only the corresponding row from the binary-only `photo_bytes` table. The menu and historical paths clear only the `bytes` column. D1 still holds image references, ordering, and metadata.
+
+Keep the checksum-verified pre-cleanup D1 export outside Git in a restricted directory. Restore it into a separate SQLite database and check integrity, foreign keys, and media hashes. If a binary must be recovered, restore only the verified payload to its original image ID after checking the current image and object references. Insert a missing application payload or fill a still-null menu or historical payload. Leave existing bytes and newer references intact. A whole-database restore would rewind unrelated production changes.

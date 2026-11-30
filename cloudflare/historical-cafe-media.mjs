@@ -20,12 +20,14 @@ export async function historicalCafeMediaRoute(req,env,user,ctx) {
     return json({photos:rows.map(row=>({...row,is_cover:!!row.is_cover,ready:!!row.ready,
       url:`/api/v1/cafes/${encodeURIComponent(cafe)}/photos/${encodeURIComponent(row.id)}/file`}))});
   }
-  const photo=await first(db,`SELECT p.id,p.mime,p.size,p.sha256,p.object_key,r.object_key AS destination_key
-    FROM cafe_photos p LEFT JOIN r2_media_historical h ON h.photo_id=p.id
-    LEFT JOIN r2_media_objects r ON r.object_key=h.destination_key AND r.state='active'
+  const useR2=r2Enabled(env);
+  const photo=await first(db,`SELECT p.id,p.mime,p.size,p.sha256,p.object_key${useR2?',r.object_key AS destination_key':''}
+    FROM cafe_photos p
+    ${useR2?`LEFT JOIN r2_media_historical h ON h.photo_id=p.id
+      LEFT JOIN r2_media_objects r ON r.object_key=h.destination_key AND r.state='active'`:''}
     WHERE p.cafe_id=? AND p.id=? AND p.ready=1`,cafe,decodeURIComponent(photoRaw));
   if(!photo) fail(404,'not_found','Image not found');
-  if(r2Enabled(env)) {
+  if(useR2) {
     if(!photo.destination_key) unavailable();
     return deliverMedia(req,env,ctx,{...photo,object_key:photo.destination_key},!owner);
   }

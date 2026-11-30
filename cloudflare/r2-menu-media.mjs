@@ -6,17 +6,18 @@ import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,
 
 export async function readMenuMedia(req,env,ctx,cafe,product,user,isPublic) {
   if(!isPublic) await ownerScope(env.DB,cafe,user);
-  const row=await first(env.DB,`SELECT i.id,i.mime,i.sha256,i.object_key,i.cafe_id,i.size AS legacy_size,r.size
+  const useR2=r2Enabled(env);
+  const row=await first(env.DB,`SELECT i.id,i.mime,i.sha256,i.object_key,i.cafe_id,i.size AS legacy_size${useR2?',r.size':''}
     FROM menu_items p JOIN cafes f ON f.id=p.cafe_id
     JOIN menu_categories c ON c.id=p.category_id AND c.cafe_id=p.cafe_id
     JOIN menu_images i ON i.id=p.image_ref AND i.cafe_id=p.cafe_id AND i.ready=1
-    LEFT JOIN r2_media_objects r ON r.object_key=i.object_key AND r.state='active'
+    ${useR2?"LEFT JOIN r2_media_objects r ON r.object_key=i.object_key AND r.state='active'":''}
     WHERE p.cafe_id=? AND p.id=? AND ${isPublic
     ? "f.status='active' AND p.published=1 AND p.archived=0 AND c.published=1"
     : user.is_super_admin ? '1=1' : 'f.owner_id=?'}`,
     cafe,product,...(!isPublic&&!user.is_super_admin?[user.id]:[]));
   if(!row) fail(404,'not_found','Image not found');
-  if(!r2Enabled(env)) {
+  if(!useR2) {
     const source=await first(env.DB,'SELECT hex(bytes) AS binary FROM menu_images WHERE id=? AND cafe_id=? AND bytes IS NOT NULL',row.id,cafe);
     const value=source?hexMedia(source.binary,{...row,size:row.legacy_size})
       :row.object_key?{body:(await readObject(env,row.object_key)).body,size:row.legacy_size,etag:'"'+row.sha256+'"'}
