@@ -1,7 +1,7 @@
 // Bounded structural raster validation, shared by Node and Workers. No decoding,
 // executable formats, SVG, filename trust, or expensive image transforms.
 export function inspectImage(bytes, maxBytes=1048576) {
- const b=Buffer.from(bytes);if(!b.length || b.length>maxBytes)throw new Error('image_size');
+ const b=Buffer.isBuffer(bytes)?bytes:Buffer.from(bytes);if(!b.length || b.length>maxBytes)throw new Error('image_size');
  let mime,ext,width,height;
  if(b.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) {
   mime='image/png';ext='png';let offset=8,header=false,data=false,end=false;
@@ -44,6 +44,10 @@ export function decodeImage(dataUrl,maxBytes) {
  const match=/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(typeof dataUrl==='string'?dataUrl:'');
  if(!match)throw new Error('image_type');
  if(match[2].length>Math.ceil(maxBytes/3)*4)throw new Error('image_size');
- const buffer=Buffer.from(match[2],'base64');if(buffer.toString('base64')!==match[2])throw new Error('image_encoding');
+ const encoded=match[2];
+ if(encoded.length%4!==0
+   || (encoded.endsWith('==')&&!'AQgw'.includes(encoded.at(-3)))
+   || (encoded.endsWith('=')&&!encoded.endsWith('==')&&!'AEIMQUYcgkosw048'.includes(encoded.at(-2)))) throw new Error('image_encoding');
+ const buffer=Buffer.from(encoded,'base64');
  const metadata=inspectImage(buffer,maxBytes);if(metadata.mime!==match[1])throw new Error('image_type');return {...metadata,buffer};
 }

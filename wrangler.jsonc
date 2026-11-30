@@ -19,6 +19,10 @@
   "build": {
     "command": "node scripts/cloudflare-assets.mjs"
   },
+  "images": { "binding": "IMAGES" },
+  "r2_buckets": [
+    { "binding": "MEDIA_BUCKET", "bucket_name": "livespace-media" }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
@@ -74,6 +78,7 @@
     "LS_SENSOR_STALE_AFTER_SEC": "30",
     "LS_BROWSER_REALTIME_ENABLED": "1",
     "LS_R2_MEDIA_ENABLED": "0",
+    "LS_MEDIA_MAINTENANCE": "0",
     "LS_KV_PUBLIC_ENABLED": "0",
     "LS_ANALYTICS_ENABLED": "0"
   },

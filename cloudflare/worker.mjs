@@ -1,9 +1,13 @@
+import {enforceMediaMaintenance} from './r2-media.mjs';
 import {promotionsRoute} from './promotions.mjs';
 import {databaseReady,readinessPayload} from '../shared/readiness.mjs';
 import {authorizedBatch} from '../shared/business/write-authorization.mjs';
 import {reviewsRoute} from './reviews.mjs';
 import {templatesRoute} from './templates.mjs';
 import {inventoryRoute} from './inventory.mjs';
+import {mediaAdminRoute} from './media-admin.mjs';
+import {historicalCafeMediaRoute} from './historical-cafe-media.mjs';
+import {cafeMediaRoute} from './cafe-media.mjs';
 import { menuRoute } from './menu.mjs';
 import { resourceSnapshot } from './resources.mjs';
 import { validateAnalyticsBatch } from '../js/services/analytics-schema.js';
@@ -59,10 +63,11 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  if(m!=='GET' && m!=='HEAD') {
   const origin=req.headers.get('origin');if(origin && origin!==u.origin)fail(403,'bad_origin','Cross-origin request rejected');
  }
+ enforceMediaMaintenance(env,m,p);
  const promotionResponse=await promotionsRoute(req,env,limit);if(promotionResponse)return promotionResponse;
  const reviewResponse=await reviewsRoute(req,env,limit);if(reviewResponse)return reviewResponse;
  const inventoryResponse=await inventoryRoute(req,env,limit);if(inventoryResponse)return inventoryResponse;
- const menuResponse=await menuRoute(req,env,limit);if(menuResponse)return menuResponse;
+ const menuResponse=await menuRoute(req,env,limit,ctx);if(menuResponse)return menuResponse;
  // Floor-plan templates in KV (binding TEMPLATES); without the binding only the built-ins are listed.
  const templateResponse=await templatesRoute(req,env,limit);if(templateResponse)return templateResponse;
  if(p==='/api/v1/analytics/events' && m==='POST') {
@@ -93,6 +98,9 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  let a=routeId(p,/^\/api\/v1\/cafes\/([^/]+)$/);
  if(a && m==='GET'){const row=await first(db,"SELECT * FROM cafes WHERE id=? AND status='active'",a[0]);if(!row)fail(404,'not_found','Cafe not found');return json({cafe:await cafeView(db,row)});}
  const user=await session(db,req);
+ const mediaAdmin=await mediaAdminRoute(req,env,user,limit);if(mediaAdmin)return mediaAdmin;
+ const historicalMedia=await historicalCafeMediaRoute(req,env,user,ctx);if(historicalMedia)return historicalMedia;
+ const cafeMedia=await cafeMediaRoute(req,env,user,ctx,limit);if(cafeMedia)return cafeMedia;
  const update=(db,table,key,x)=>updateWithAuthorization(db,table,key,x,user,p.startsWith('/api/v1/owner/')?'owner':'admin');
  if(p==='/api/v1/admin/resources' && m==='GET') {
   guard(user,'admin');if(!user.is_super_admin)fail(403,'super_admin_required','Super Admin required');

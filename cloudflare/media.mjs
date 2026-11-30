@@ -1,40 +1,81 @@
-import { first,run,sha,now,fail } from './core.mjs';
-export const MEDIA_MAX_BYTES=1048576;
-const part=x=>{if(!/^[A-Za-z0-9_.:-]{1,80}$/.test(x))throw new Error('Invalid media key component');return encodeURIComponent(x);};
-export const mediaKey=(cafe,id,ext)=>`media/v1/cafes/${part(cafe)}/${part(id)}.${ext}`;
-export function createMediaStorage(env) {
- const enabled=env.LS_R2_MEDIA_ENABLED==='1';
- if(enabled && !env.MEDIA)fail(503,'media_unavailable','Media storage is not configured');
- return {
-  enabled,
-  async stage(cafe,id,photo) {
-   if(!enabled){const old=await first(env.DB,'SELECT COUNT(*) n,COALESCE(SUM(p.size),0) bytes FROM application_photos p LEFT JOIN media_objects m ON m.photo_id=p.id WHERE m.photo_id IS NULL');if(old.n>=1000||old.bytes+photo.buffer.length>50*1024*1024)fail(503,'media_budget_exceeded','Legacy image storage budget reached');return null;}
-   const pending=await first(env.DB,'SELECT COUNT(*) n,COALESCE(SUM(size),0) bytes FROM media_staging');
-   // Hard application budget for new/journaled uploads. Referenced object bytes
-   // are counted through metadata, not bucket listing on every request.
-   const stored=await first(env.DB,'SELECT COUNT(*) n,COALESCE(SUM(p.size),0) bytes FROM media_objects m JOIN application_photos p ON p.id=m.photo_id');
-   if(pending.n+stored.n>=1000 || pending.bytes+stored.bytes+photo.buffer.length>512*1024*1024)fail(503,'media_budget_exceeded','Media upload budget reached');
-   const key=mediaKey(cafe,id,photo.ext),hash=sha(photo.buffer);
-   await run(env.DB,'INSERT INTO media_staging(object_key,photo_id,cafe_id,size,created_at) VALUES(?,?,?,?,?)',key,id,cafe,photo.buffer.length,now());
-   await env.MEDIA.put(key,photo.buffer,{httpMetadata:{contentType:photo.mime},customMetadata:{sha256:hash}});
-   return {key,hash};
-  },
-  async read(photo) {
-   if(photo.object_key){if(!env.MEDIA)fail(503,'media_unavailable','Media storage temporarily unavailable');const object=await env.MEDIA.get(photo.object_key);if(!object)fail(503,'media_unavailable','Media storage temporarily unavailable');return {body:object.body,etag:object.httpEtag};}
-   const old=await first(env.DB,'SELECT bytes FROM photo_bytes WHERE photo_id=?',photo.id);if(!old)fail(404,'not_found','Photo not found');
-   const bytes=new Uint8Array(old.bytes);return {body:bytes,etag:'"'+sha(bytes)+'"'};
-  }
- };
+import {first,fail,sha} from './core.mjs';
+import {headObject,readObject,unavailable} from './r2-media.mjs';
+
+// D1 returns BLOBs as arrays. Response bodies require a binary view.
+export function binaryMedia(value,photo={}) {
+  const bytes=value instanceof Uint8Array?value:new Uint8Array(value);
+  const hash=sha(bytes);
+  if(!bytes.length||(photo.size!=null&&bytes.length!==photo.size)||(photo.sha256&&photo.sha256!==hash)) unavailable();
+  return {body:bytes,etag:'"'+hash+'"',size:bytes.length};
 }
+
+// Query HEX explicitly so D1's transport representation never enters Response.
+export function hexMedia(hex,photo={}) {
+  return binaryMedia(Buffer.from(hex,'hex'),photo);
+}
+
+export async function readLegacyPhoto(db,id,photo) {
+  const old=await first(db,'SELECT hex(bytes) AS binary FROM photo_bytes WHERE photo_id=?',id);
+  if(!old) fail(404,'not_found','Photo not found');
+  return hexMedia(old.binary,photo);
+}
+
+function mediaMatches(req,etag) {
+  return req.headers.get('if-none-match')?.split(',').some(tag=>{
+    const weak=tag.trim().replace(/^W\//,'');
+    return weak==='*'||weak===etag;
+  });
+}
+
 export function mediaResponse(req,photo,value) {
- const publicMedia=photo.visibility==='public';
- const headers={'Content-Type':photo.mime,'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; sandbox",ETag:value.etag,'Cache-Control':publicMedia?'public, max-age=300':'private, no-cache',Vary:publicMedia?'Accept-Encoding':'Cookie'};
- if(req.headers.get('if-none-match')?.split(',').map(s=>s.trim()).includes(value.etag))return new Response(null,{status:304,headers});
- return new Response(value.body,{headers});
+  const publicMedia=photo.visibility==='public';
+  const headers={'Content-Type':photo.mime,'X-Content-Type-Options':'nosniff',
+    'Content-Security-Policy':"default-src 'none'; sandbox",ETag:value.etag,
+    'Cache-Control':publicMedia?'public, max-age=0, must-revalidate':'private, no-cache',
+    Vary:publicMedia?'Accept-Encoding':'Cookie'};
+  if(mediaMatches(req,value.etag)) return new Response(null,{status:304,headers});
+  if(req.method!=='HEAD' && !value.body) unavailable();
+  if(Number.isSafeInteger(value.size)) headers['Content-Length']=String(value.size);
+  return new Response(req.method==='HEAD'?null:value.body,{headers});
 }
-// Operator-only reconciliation, never an HTTP delete endpoint. Refuse deletion
-// unless staged, old enough, unreferenced, and scoped to the requested cafe.
-export async function reconcileMedia(env,{cafeId,dryRun=true,olderThan=new Date(Date.now()-86400000).toISOString()}) {
- const rows=(await env.DB.prepare('SELECT * FROM media_staging WHERE cafe_id=? AND created_at<? LIMIT 100').bind(cafeId,olderThan).all()).results;
- const actions=[];for(const row of rows){const ref=await first(env.DB,'SELECT photo_id FROM media_objects WHERE object_key=?',row.object_key);actions.push({key:row.object_key,action:ref?'clear_journal':'remove_orphan'});if(!dryRun){if(!ref)await env.MEDIA.delete(row.object_key);await run(env.DB,'DELETE FROM media_staging WHERE object_key=?',row.object_key);}}return actions;
+
+function cacheRequest(req,key) {
+  return new Request(new URL('/api/internal/media-cache/v2/'+sha(key),req.url));
+}
+export async function invalidateMedia(req,ctx,key) {
+  if(key && ctx && globalThis.caches?.default) {
+    ctx.waitUntil(caches.default.delete(cacheRequest(req,key)).catch(()=>{}));
+  }
+}
+
+export async function selectMediaVariant(req,env,photo) {
+  if(new URL(req.url).searchParams.get('variant')!=='thumbnail') return photo;
+  const thumbnail=photo.object_key&&await first(env.DB,
+    "SELECT object_key,size,sha256 FROM r2_media_objects WHERE parent_key=? AND state='active'",photo.object_key);
+  if(!thumbnail) fail(404,'not_found','Thumbnail not found');
+  return {...thumbnail,mime:'image/webp'};
+}
+
+// Call only after resolving current publication and the active version in D1.
+export async function deliverMedia(req,env,ctx,photo,isPublic) {
+  const descriptor={...photo,visibility:isPublic?'public':'private'};
+  const etag='"'+photo.sha256+'"';
+  if(mediaMatches(req,etag)) return mediaResponse(req,descriptor,{etag});
+  const cache=isPublic && ctx ? globalThis.caches?.default : null;
+  const key=cache && cacheRequest(req,photo.object_key);
+  const saved=cache && await cache.match(key).catch(()=>null);
+  if(saved?.headers.get('etag')===etag && Number(saved.headers.get('content-length'))===photo.size && saved.body) return mediaResponse(req,descriptor,{
+    body:saved.body,etag,size:photo.size
+  });
+  const object=await (req.method==='HEAD'?headObject:readObject)(env,photo.object_key);
+  if(object.size!==photo.size || object.httpMetadata?.contentType!==photo.mime || object.customMetadata?.sha256!==photo.sha256) fail(503,'media_unavailable','Image storage temporarily unavailable');
+  if(cache && req.method==='GET') {
+    const cacheable=new Response(object.body,{headers:{
+      'Cache-Control':'public, max-age=86400','Content-Type':photo.mime,
+      'Content-Length':String(object.size),ETag:etag
+    }});
+    ctx.waitUntil(cache.put(key,cacheable.clone()).catch(()=>{}));
+    return mediaResponse(req,descriptor,{body:cacheable.body,etag,size:object.size});
+  }
+  return mediaResponse(req,descriptor,{body:object.body,etag,size:object.size});
 }
