@@ -17,7 +17,7 @@
     "test:visitor-visual": "node tests/visitor-visual.mjs",
     "test:e2e": "node --disable-warning=ExperimentalWarning tests/e2e.mjs",
     "cf:assets": "node scripts/cloudflare-assets.mjs",
-    "cf:dev": "wrangler dev --local",
+    "cf:dev": "wrangler dev --local --var LS_R2_MEDIA_ENABLED:0",
     "cf:migrate": "wrangler d1 migrations apply livespace --local",
     "cf:check": "wrangler deploy --dry-run",
     "test:cloudflare": "node --disable-warning=ExperimentalWarning tests/cloudflare.mjs",

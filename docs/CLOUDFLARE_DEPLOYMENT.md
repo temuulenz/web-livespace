@@ -205,7 +205,7 @@ Review [the current architecture and rollout gates](CLOUDFLARE_ARCHITECTURE.md),
 
 ## Phase 12 R2 production deployment and recovery
 
-Production media reads use the private R2 binding. The default Wrangler configuration keeps R2 disabled for local use. Keep production automatic deployments disabled until the production build explicitly preserves the reviewed R2 bindings and flags. Check the active version before running older deployment or recovery commands.
+Production media reads use the private R2 binding. The default Wrangler configuration enables R2 and leaves media maintenance off for production builds. The development configuration and `npm run cf:dev` keep R2 disabled. Review the production build and its bindings before enabling automatic deployments. Check the active version before running older deployment or recovery commands.
 
 Use the frozen R2 version `5d5a74ec-08bf-4be0-9a1a-0aa297d07e23` for immediate recovery. It keeps R2 delivery active and returns 503 for public media mutations. The reviewed writable version is `f6ca7055-405b-4d55-9734-d7cee4d7ba20`. Keep the production D1 database, private bucket, and cumulative Durable Object migrations attached when switching versions.
 

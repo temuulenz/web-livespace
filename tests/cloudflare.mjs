@@ -31,7 +31,7 @@ try {
  const adminSql=join(dir,'admin.sql'),h=await hashPassword('test-password-123');
  await writeFile(adminSql,`INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('admin','admin@test.mn','${h}','Admin','admin','${new Date().toISOString()}');`,{mode:0o600});
  cli('d1','execute','livespace','--local','--file',adminSql);
- worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,kv:TEMPLATES_STUB,logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
+ worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,kv:TEMPLATES_STUB,vars:{LS_R2_MEDIA_ENABLED:'0'},logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
  origin=`http://${worker.address}:${worker.port}`;
  await check('health, static allow-list and seeded catalog',async()=>{assert.equal((await api('/health')).data.ok,true);assert.equal((await api('/cafes')).data.cafes.length,12);assert.equal((await fetch(origin+'/server/lib/auth.mjs')).status,404);const page=await fetch(origin+'/');assert.equal(page.status,200);assert.match(page.headers.get('content-security-policy') || '',/default-src 'self'/);});
  await check('auth rejects anonymous admin and cross-origin writes',async()=>{assert.equal((await api('/admin/devices')).res.status,401);assert.equal((await fetch(origin+'/api/v1/auth/login',{method:'POST',headers:{Origin:'https://evil.invalid','Content-Type':'application/json'},body:'{}'})).status,403);});
@@ -177,14 +177,17 @@ try {
   const layout={preset:'artistic',overrides:{},look:made.data.template.look,templateId:'artistic-warm'};
   assert.equal((await api('/admin/cafes/H/visualization','PUT',{status:'ready',layout})).data.visualization.layout.templateId,'artistic-warm');
  });
- await check('wrangler.dev.jsonc (local development) matches wrangler.jsonc except name, account and the TEMPLATES binding',()=>{
+ await check('wrangler.dev.jsonc (local development) matches wrangler.jsonc except environment-specific settings',()=>{
   const read=file=>JSON.parse(readFileSync(file,'utf8').split(/\r?\n/).filter(line=>!/^\s*\/\//.test(line)).join('\n'));
   const prod=read('wrangler.jsonc'),dev=read('wrangler.dev.jsonc');
   assert.equal(prod.kv_namespaces,undefined,'production has no TEMPLATES binding until its own namespace id exists');
   assert.equal(dev.name,'livespace-dev');assert.notEqual(dev.account_id,prod.account_id);
   assert.deepEqual(dev.kv_namespaces,[{binding:'TEMPLATES',id:'802c68b8a7d64f11a5d7257e8da3b5a7'}]);
   for(const key of ['name','account_id','kv_namespaces'])delete prod[key],delete dev[key];
-  assert.deepEqual(dev,prod);
+  assert.equal(prod.vars.LS_R2_MEDIA_ENABLED,'1');
+  assert.equal(dev.vars.LS_R2_MEDIA_ENABLED,'0');
+  assert.equal(prod.vars.LS_MEDIA_MAINTENANCE,'0');
+  assert.deepEqual({...dev,vars:{...dev.vars,LS_R2_MEDIA_ENABLED:'1'}},prod);
  });
  await check('admin registers a café on the Worker with only a name or with its owner; a wrong owner never undoes it',async()=>{
   assert.equal((await api('/admin/cafes','POST',{name:'X'},false)).res.status,401);
@@ -228,7 +231,7 @@ try {
  });
  await check('worker restart retains replay receipts',async()=>{
   s.ws.close();await new Promise(r=>s.ws.once('close',r));await worker.stop();
-  worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,kv:TEMPLATES_STUB,logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
+  worker=await unstable_dev('cloudflare/worker.mjs',{config:'wrangler.jsonc',port:0,local:true,persistTo:dir,kv:TEMPLATES_STUB,vars:{LS_R2_MEDIA_ENABLED:'0'},logLevel:'error',experimental:{disableExperimentalWarning:true,watch:false,showInteractiveDevSession:false}});
   origin=`http://${worker.address}:${worker.port}`;s=socket(t);await s.next();s.ws.send(JSON.stringify(frame));assert.equal((await s.next()).status,'duplicate');
  });
  await check('disable invalidates an established connection',async()=>{await api('/admin/devices/CF-SIM','PATCH',{enabled:false});s.ws.send(JSON.stringify({...frame,messageId:'disabled'}));assert.equal((await s.next()).error.code,'device_assignment_changed');});
