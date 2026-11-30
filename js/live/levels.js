@@ -82,6 +82,8 @@ export const SETUP_STEPS = [
   ['active', 'Идэвхтэй']
 ];
 export const SETUP_STATUSES = [...SETUP_STEPS.map(([key]) => key), 'rejected'];
+// Where a café registered from the admin dashboard may start (later steps need location, sensors…).
+export const NEW_CAFE_STATUSES = ['submitted', 'under_review', 'contacting', 'visualization'];
 export const statusLabel = key => key === 'rejected' ? 'Татгалзсан' : (SETUP_STEPS.find(([k]) => k === key)?.[1] || key);
 
 export const VIS_STATUSES = [['not_started', 'Эхлээгүй'], ['in_progress', 'Бэлтгэж байна'], ['ready', 'Бэлэн']];

@@ -3,7 +3,12 @@
 import { Component, html, raw, readForm, dateTime } from '../../../framework/index.js';
 import { I } from '../../icons.js';
 import { Snd } from '../../audio.js';
-import { LayoutEditor } from './layout-editor.js';
+// PlanEditor: the LayoutEditor with a plan bar (several floor plans per café); same interface.
+import { PlanEditor } from './plan-tabs.js';
+// «Загварын сан»: floor-plan templates stored in KV (template-library.js).
+import { TemplateLibrary } from './template-library.js';
+// «＋ Шинэ кафе бүртгэх» on the Кафенууд tab (new-cafe.js).
+import { NewCafeForm } from './new-cafe.js';
 import { mountLocationPicker } from './location-picker.js';
 import { SETUP_STATUSES, statusLabel, VIS_STATUSES } from '../../live/levels.js';
 import { platform } from '../../services/platform.js';
@@ -13,11 +18,10 @@ import { signInPrompt } from '../account/account.js';
 import { liveTilesHTML, timelineHTML, visLabel } from '../owner-dashboard/owner-page.js';
 import { deviceDiagnosticsHTML, sensorStatusLabel, sensorSourceLabel } from '../../live/sensor-ui.js';
 import { SensorHistory } from '../sensors/sensor-history.js';
-import { PublicMenu } from '../menu/public-menu.js';
 import { OwnerMenu } from '../menu/owner-menu.js';
 import { MenuEditor } from '../menu/menu-editor.js';
 
-const TABS = [['overview', 'Тойм'], ['applications', 'Хүсэлтүүд'], ['cafes', 'Кафенууд'], ['users', 'Хэрэглэгчид'], ['devices', 'Төхөөрөмж'], ['measurements', 'Хэмжилт']];
+const TABS = [['overview', 'Тойм'], ['applications', 'Хүсэлтүүд'], ['cafes', 'Кафенууд'], ['users', 'Хэрэглэгчид'], ['devices', 'Төхөөрөмж'], ['measurements', 'Хэмжилт'], ['templates', 'Загварын сан']];
 const when = iso => iso ? dateTime(iso) : '—';
 const statusBadge = status => html`<span class="badge ${status === 'active' ? 'b-live' : status === 'rejected' ? 'b-stale' : 'b-typ'}">${statusLabel(status)}</span>`;
 const modeBadge = mode => html`<span class="badge ${mode === 'demo' ? 'b-demo' : 'b-live'}">${mode === 'demo' ? 'ДЕМО' : 'БОДИТ'}</span>`;
@@ -60,8 +64,8 @@ export class AdminPage extends Component {
     this.interval(() => { if (this.state.auto && !document.hidden && this.state.tab === 'measurements' && !this.state.cafe) this.load(); }, 15000);
     this.load();
   }
-  onDestroy() { this.editor?.destroy(); this.historyView?.destroy(); this.menuView?.destroy(); this.locOff?.(); }
-  onUpdate() { this.syncEditor(); this.syncHistory(); this.syncMenu(); this.syncLocation(); }
+  onDestroy() { this.newCafe?.destroy(); this.templates?.destroy(); this.editor?.destroy(); this.historyView?.destroy(); this.menuView?.destroy(); this.locOff?.(); }
+  onUpdate() { this.syncEditor(); this.syncHistory(); this.syncMenu(); this.syncLocation(); this.syncTemplates(); this.syncNewCafe(); }
   // Location is picked on the map; one picker per opened café (it survives re-renders).
   syncLocation() {
     const host = this.$('[data-loc-map]'), key = host ? this.state.cafe?.id : null;
@@ -78,8 +82,9 @@ export class AdminPage extends Component {
     this.menuCafe = cafeId;
     const cafe = this.state.cafe;
     if (cafe.data_mode === 'demo') this.menuView = this.child(MenuEditor, root, { cafeId, editor: 'admin' });
-    else if (cafe.owner?.id === platform.session.user?.id) this.menuView = this.child(OwnerMenu, root, { cafeId });
-    else this.menuView = this.child(PublicMenu, root, { cafeId, preview: true });
+    // Real cafés: administrators edit the same menu as the owner (server scope 'manage').
+    // Promotions stay with the owner, so that tab is hidden here unless the admin owns the café.
+    else this.menuView = this.child(OwnerMenu, root, { cafeId, kinds: cafe.owner?.id === platform.session.user?.id ? null : ['products', 'categories', 'variants'] });
   }
   syncHistory() {
     const cafeId = this.state.cafe?.id || this.state.filter.cafe_id, root = this.$('[data-admin-sensor-history]');
@@ -109,6 +114,7 @@ export class AdminPage extends Component {
       else if (tab === 'cafes') data = await api.get('/admin/cafes');
       else if (tab === 'users') data = await api.get(`/admin/users${this.$('[name="role"]')?.value ? '?role=' + this.$('[name="role"]').value : ''}`);
       else if (tab === 'devices') data = { ...(await api.get('/admin/devices')), ...(await api.get('/admin/cafes')) };
+      else if (tab === 'templates') data = {}; // the template library loads its own data
       else if (tab === 'measurements') {
         const q = new URLSearchParams(Object.entries(filter).filter(([, v]) => v)).toString();
         data = { ...(await api.get(`/admin/measurements?limit=200${q ? '&' + q : ''}`)), ...(await api.get('/admin/cafes')), ...(await api.get('/admin/devices')) };
@@ -174,7 +180,7 @@ export class AdminPage extends Component {
     if (key === this.editorKey && (!key || root.firstChild)) return;
     this.editor?.destroy(); this.editor = null; this.editorKey = key;
     if (!key) return;
-    this.editor = new LayoutEditor(root, { layout: cafe.visualization.layout, cafe: { id: cafe.id, name: cafe.name } });
+    this.editor = new PlanEditor(root, { layout: cafe.visualization.layout, cafe: { id: cafe.id, name: cafe.name } });
   }
   async saveDevice(form) {
     const v = readForm(form);
@@ -226,6 +232,14 @@ Authorization: Bearer ${value}
 ${exampleBody(cafeId, id)}</pre></details></section>`;
   }
 
+  // The template library lives in a preserved node; it is created once per visit of the tab.
+  templatesView() { return html`<div data-adm-templates data-preserve data-key="adm-templates"></div>`; }
+  syncTemplates() {
+    const root = this.$('[data-adm-templates]');
+    if (root && this.templates?.root === root) return;
+    this.templates?.destroy(); this.templates = root ? new TemplateLibrary(root) : null;
+  }
+
   overviewView() {
     const d = this.state.data;
     if (!('cafes' in d) || Array.isArray(d.cafes)) return html`<p class="muted">Ачаалж байна…</p>`;
@@ -247,9 +261,16 @@ ${exampleBody(cafeId, id)}</pre></details></section>`;
         <td class="num">${a.photo_count}</td><td>${statusBadge(a.status)}</td><td><button class="btn btn-o" data-open-cafe="${a.cafe_id}">Нээх</button></td></tr>`)}</tbody></table></div>`;
   }
 
+  // The new-café form lives in a preserved node, so typing survives the list's re-renders.
+  syncNewCafe() {
+    const root = this.$('[data-adm-newcafe]');
+    if (root && this.newCafe?.root === root) return;
+    this.newCafe?.destroy();
+    this.newCafe = root ? new NewCafeForm(root, { onCreated: async cafe => { await this.load(); this.openCafe(cafe.id); } }) : null;
+  }
   cafesView() {
     const cafes = this.state.data.cafes || [];
-    return html`<div class="adm-scroll"><table class="adm-t"><thead><tr><th>Кафе</th><th>Төлөв</th><th>Өгөгдөл</th><th>Эзэмшигч</th><th>Төхөөрөмж</th><th>Сүүлийн хэмжилт</th><th>Зураглал</th><th></th></tr></thead><tbody>
+    return html`<div data-adm-newcafe data-preserve data-key="adm-newcafe"></div><div class="adm-scroll"><table class="adm-t"><thead><tr><th>Кафе</th><th>Төлөв</th><th>Өгөгдөл</th><th>Эзэмшигч</th><th>Төхөөрөмж</th><th>Сүүлийн хэмжилт</th><th>Зураглал</th><th></th></tr></thead><tbody>
       ${cafes.map(c => html`<tr><td><b>${c.name}</b><br><small class="muted">${c.id}</small></td><td>${statusBadge(c.status)}</td><td>${modeBadge(c.data_mode)}</td><td>${c.owner_email || '—'}</td><td class="num">${c.device_count}</td><td class="num">${when(c.last_measurement_at)}</td><td>${visLabel(c.visualization_status)}</td><td><button class="btn btn-o" data-open-cafe="${c.id}">Засах</button> <button class="btn btn-g" data-open-menu="${c.id}">Цэс</button></td></tr>`)}</tbody></table></div>`;
   }
 

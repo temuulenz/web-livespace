@@ -19,6 +19,7 @@
  * a design file (designs/index.js); a café listed there is drawn from its design.
  */
 import { sanitizeItems } from './catalog.js';
+import { isMultiPlan } from './layout-sanitize.js';
 import { DESIGNS, designOf, designFor } from './designs/index.js';
 
 const WINDOWS = [[175, 265], [265, 355], [355, 445], [445, 520]];
@@ -97,6 +98,8 @@ const presetOf = id => LAYOUTS[id] ? id : OLD_PRESETS[id] || null;
 function resolveLayout(spec, cafe) {
   if (spec && typeof spec === 'object' && !spec.preset && spec.windowBar !== undefined) return spec;
   let config = typeof spec === 'string' ? { preset: spec } : spec || cafe?.visualization?.layout || null;
+  // Several plans in one café (layout-sanitize.js): where no plan tabs are shown, the first plan is drawn.
+  if (isMultiPlan(config)) config = config.plans.filter(p => p && typeof p === 'object').sort((a, b) => a.floor - b.floor || a.order - b.order)[0]?.layout || null;
   const design = typeof spec === 'string' ? null : designOf(config?.design) || designFor(cafe);
   if (design) config = design.layout;
   const presetId = presetOf(config?.preset) || DEMO_LAYOUT[cafe?.id] || 'minimal';
@@ -112,6 +115,8 @@ function resolveLayout(spec, cafe) {
   const items = sanitizeItems(config?.items);
   if (items.length) out.items = items;
   if (design) out.design = design.id;
+  // The template this plan was copied from (template-sanitize.js), kept so the editor saves it again.
+  if (typeof config?.templateId === 'string') out.templateId = config.templateId;
   return out;
 }
 

@@ -146,7 +146,8 @@ await check('an unsaved draft can be restored in a new session', async () => {
 await check('Sunny Day design: chosen from the list, every seat reachable, screenshot', async () => {
   await evaluate('localStorage.clear()'); await mount({ id: 'T2', name: 'Шинэ кафе' });
   await evaluate(`document.querySelector('[data-le-design="sunny-day"]').click()`);
-  assert.equal(await evaluate('ed.L.items.length'), 32);
+  // The design file has 31 objects since the bench and stairs were removed on purpose (commit 3f3a2a4).
+  assert.equal(await evaluate('ed.L.items.length'), 31);
   assert.equal(await evaluate('ed.blockedSeats()'), 0);
   assert.doesNotMatch(await evaluate(`document.querySelector('[data-le-hint]').innerText`), /зам алга/);
   await shot('editor-sunny-day-desktop');

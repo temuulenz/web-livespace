@@ -3,7 +3,7 @@ import {authorizedWrite} from '../lib/authorized-write.mjs';
 import { readJson, sendJson, notFound, HttpError, badRequest } from '../lib/http.mjs';
 import { requireRole, newId, newToken, sha256, publicUser } from '../lib/auth.mjs';
 import { json, now, transaction } from '../lib/db.mjs';
-import { SETUP_STATUSES, VIS_STATUSES, parseHours, projectToMap } from '../../js/live/levels.js';
+import { SETUP_STATUSES, NEW_CAFE_STATUSES, VIS_STATUSES, parseHours, projectToMap } from '../../js/live/levels.js';
 import { sanitizeLayout } from '../services/visualization.mjs';
 import { ownerCafeView } from './owner.mjs';
 import { deviceStatus } from '../services/sensor-state.mjs';
@@ -100,6 +100,30 @@ export function register(router, deps) {
     admin(ctx);
     deps.limit(`cafe-owner:${ctx.user.id}:${ctx.ip}`, 30, 60000);
     sendJson(ctx.res, 200, await ownership.setOwner(ctx.user, ctx.params.id, await readJson(ctx)));
+  });
+
+  // Register a café from the admin dashboard. Most cafés still arrive through the partner form
+  // (POST /api/v1/applications); this is for a café the team registers first. Only the name is
+  // required, the other fields use the edit rules above. The owner can be named now (optional) or
+  // later with PUT …/owner; a failed owner assignment never undoes the new café.
+  router.post('/api/v1/admin/cafes', async ctx => {
+    admin(ctx);
+    deps.limit(`cafe-create:${ctx.user.id}:${ctx.ip}`, 30, 60000);
+    const { owner_email: ownerEmail = null, status = 'contacting', ...fields } = await readJson(ctx);
+    if (typeof fields.name !== 'string' || !fields.name.trim()) throw new HttpError(422, 'validation_failed', 'Кафены нэр оруулна уу', { name: 'заавал' });
+    if (!NEW_CAFE_STATUSES.includes(status)) throw badRequest(`status must be one of ${NEW_CAFE_STATUSES.join(', ')}`);
+    const next = cleanEdit(fields);
+    if (next.lat != null && next.lng != null && next.map_x === undefined && next.map_y === undefined) { const p = projectToMap(next.lat, next.lng); next.map_x = p.x; next.map_y = p.y; }
+    const id = newId('cafe'), t = now(), row = { ...next, id, status, created_at: t, updated_at: t };
+    authorizedWrite(db, ctx.user, null, 'admin', () => {
+      db.prepare(`INSERT INTO cafes (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
+      db.prepare('INSERT INTO status_history (cafe_id, from_status, to_status, note, actor_id, at) VALUES (?, NULL, ?, ?, ?, ?)').run(id, status, 'Админ бүртгэсэн', ctx.user.id, t);
+    });
+    let owner = null, ownerError = null;
+    if (typeof ownerEmail === 'string' && ownerEmail.trim()) {
+      try { owner = (await ownership.setOwner(ctx.user, id, { email: ownerEmail.trim() })).owner; } catch (error) { ownerError = error.message; }
+    }
+    sendJson(ctx.res, 201, { cafe: { id, name: row.name, status }, owner, owner_error: ownerError });
   });
 
   // Setup workflow: submitted → under_review → contacting → visualization → sensors → testing → active (or rejected).

@@ -162,18 +162,38 @@ export class OwnerMenu extends Component {
         ${edit.image_ref ? html`<button type="button" class="btn btn-g" data-om-remove-image>Зураг арилгах</button>` : ''}</div>
     </form>` : ''}</div>`;
   }
+  // Products as cards with their photo, price and state, the way guests see them on the menu.
+  productCards(rows) {
+    const { confirm, saving, lookup } = this.state;
+    const category = id => lookup.categories?.find(c => c.id === id)?.name;
+    return html`<ul class="om-grid" aria-label="${label('products')}">${rows.map(row => html`<li class="om-card ${row.archived ? 'is-archived' : ''}" data-key="om-card-${row.id}">
+      ${row.image_ref ? html`<img src="/api/v1${itemPath(this.props.cafeId, 'products', row.id)}/image?v=${row.version}" alt="${row.name}" width="240" height="160" loading="lazy" decoding="async">`
+        : html`<span class="om-noimg" aria-hidden="true">☕</span>`}
+      <div class="om-card-body">
+        <strong>${row.name}</strong>
+        <span class="om-price">${row.discounted_price != null ? html`<s>${formatMNT(row.base_price)}</s> ${formatMNT(row.discounted_price)}` : formatMNT(row.base_price)}</span>
+        <small class="muted">${[category(row.category_id), row.archived ? 'Архивласан' : row.published ? 'Нийтэлсэн' : 'Ноорог', row.image_ref ? '' : 'Зураггүй'].filter(Boolean).join(' · ')}</small>
+      </div>
+      ${!row.archived ? html`<div class="me-btns">
+        ${confirm === row.id ? html`<span>Үргэлжлүүлэх үү?</span><button class="btn btn-o" data-om-archive="${row.id}" ${raw(saving ? 'disabled' : '')}>Батлах</button><button class="btn btn-g" data-om-cancel>Болих</button>`
+          : html`<button class="btn btn-o" data-om-edit="${row.id}" ${raw(saving ? 'disabled' : '')}>${row.image_ref ? 'Засах' : 'Засах, зураг нэмэх'}</button>
+            <button class="btn btn-g" data-om-ask="${row.id}" ${raw(saving ? 'disabled' : '')}>Архивлах</button>`}
+      </div>` : ''}
+    </li>`)}</ul>`;
+  }
   render() {
     const { kind, rows, edit, confirm, saving, error, note, offset, more, lookup } = this.state;
     const relationMissing = kind === 'products' ? !lookup.categories?.length : kind === 'variants' ? !lookup.products?.length : false;
     return html`<div class="business-panel om"><h2>Цэс ба урамшуулал</h2>
-      <div class="chips" role="group" aria-label="Цэс удирдах">${groups.map(([k, l]) => html`<button class="chip" aria-pressed="${k === kind}" data-om-kind="${k}" ${raw(saving ? 'disabled' : '')}>${l}</button>`)}</div>
+      <div class="chips" role="group" aria-label="Цэс удирдах">${groups.filter(([k]) => !this.props.kinds || this.props.kinds.includes(k)).map(([k, l]) => html`<button class="chip" aria-pressed="${k === kind}" data-om-kind="${k}" ${raw(saving ? 'disabled' : '')}>${l}</button>`)}</div>
       ${error ? html`<p role="alert" class="adm-error">${error}</p><button class="btn btn-o" data-om-retry>Дахин ачаалах</button>` : ''}
       ${note || saving ? html`<p role="status">${saving ? 'Хадгалж байна…' : note}</p>` : ''}
       ${!rows ? html`<p role="status">Ачаалж байна…</p>` : ''}
       ${relationMissing && rows && !error ? html`<p class="muted">${kind === 'products' ? 'Эхлээд цэсийн ангилал үүсгэнэ үү.' : 'Эхлээд бүтээгдэхүүн нэмнэ үү.'}</p>` : ''}
       ${rows && !edit && !relationMissing && !error ? html`<button class="btn btn-p om-new" data-om-new>Шинээр нэмэх</button>` : ''}
       ${edit ? this.form() : ''}
-      ${rows?.length ? html`<ul class="me-list" aria-label="${label(kind)}">${rows.map(row => html`<li data-key="om-row-${row.id}">
+      ${rows?.length && kind === 'products' ? this.productCards(rows) : ''}
+      ${rows?.length && kind !== 'products' ? html`<ul class="me-list" aria-label="${label(kind)}">${rows.map(row => html`<li data-key="om-row-${row.id}">
         <strong>${row.name || row.title}</strong>
         <small class="muted"> · ${row.archived ? 'Архивласан' : kind === 'variants' ? (row.active ? 'Идэвхтэй' : 'Идэвхгүй') : row.published ? 'Нийтэлсэн' : 'Ноорог'}${row.base_price != null ? ' · ' + formatMNT(row.base_price) : ''}</small>
         ${!row.archived ? html`<div class="me-btns">
@@ -181,7 +201,8 @@ export class OwnerMenu extends Component {
             : html`<button class="btn btn-o" data-om-edit="${row.id}" ${raw(saving ? 'disabled' : '')}>Засах</button>
               <button class="btn btn-g" data-om-ask="${row.id}" ${raw(saving ? 'disabled' : '')}>${kind === 'categories' ? 'Устгах' : kind === 'variants' ? 'Идэвхгүй болгох' : 'Архивлах'}</button>`}
         </div>` : ''}
-      </li>`)}</ul>` : rows && !error ? html`<p class="muted">Бүртгэл алга.</p>` : ''}
+      </li>`)}</ul>` : ''}
+      ${rows && !rows.length && !error ? html`<p class="muted">Бүртгэл алга.</p>` : ''}
       ${offset || more ? html`<nav class="cf-pages" aria-label="Цэсийн хуудас">${offset ? html`<button class="btn btn-o" data-om-page="${Math.max(0, offset - 50)}">Өмнөх</button>` : ''}${more ? html`<button class="btn btn-o" data-om-page="${offset + 50}">Дараах</button>` : ''}</nav>` : ''}
     </div>`;
   }

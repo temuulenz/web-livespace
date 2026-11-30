@@ -7,7 +7,7 @@ import {readFileSync} from 'node:fs';
 async function fixture(){const f=businessFixture();const c=await f.menu.create('a','categories',{name:'Cat',published:true},f.owner);const product=await f.menu.create('a','products',{category_id:c.id,name:'Coffee',base_price:5000,published:true},f.owner);const events=[];const stock=createInventoryService({sql:f.sql,fail,id,afterCommit:async event=>{assert.ok(f.db.prepare('SELECT request_id FROM inventory_receipts LIMIT 1').get());events.push(event);}});return {...f,product,stock,events};}
 const mutation=(product_id,version,fields={})=>({product_id,version,reason:'manual_adjustment',...fields});
 test('inventory quantities, public visibility, zero/sold-out and durable retry receipts',async()=>{
- assert.equal(readFileSync(new URL('../cloudflare/migrations/0011_inventory.sql',import.meta.url),'utf8'),INVENTORY_SCHEMA);
+ assert.equal(readFileSync(new URL('../cloudflare/migrations/0011_inventory.sql',import.meta.url),'utf8').replace(/\r\n/g,'\n'),INVENTORY_SCHEMA);
  const f=await fixture();try{const {stock,product,owner,db,events}=f;
  const request={idempotency_key:'initial',updates:[mutation(product.id,0,{mode:'quantity',quantity:3,low_stock_threshold:2})]};
  let result=await stock.mutate('a',request,owner);assert.equal(result.items[0].quantity,3);

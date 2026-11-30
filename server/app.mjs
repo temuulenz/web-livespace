@@ -24,6 +24,7 @@ import * as adminRoutes from './routes/admin.mjs';
 import * as ingestRoutes from './routes/ingest.mjs';
 import * as userManagementRoutes from './routes/user-management.mjs';
 import * as sensorHistoryRoutes from './routes/sensor-history.mjs';
+import * as templateRoutes from './routes/templates.mjs';
 
 export async function createApp(config) {
   const db = openDatabase(config.dbFile);
@@ -41,7 +42,7 @@ export async function createApp(config) {
   };
 
   const api = createRouter();
-  for (const routes of [analyticsRoutes, promotionRoutes, reviewRoutes, inventoryRoutes, menuRoutes, publicRoutes, authRoutes, partnerRoutes, ownerRoutes, adminRoutes, ingestRoutes, sensorHistoryRoutes, userManagementRoutes]) routes.register(api, deps);
+  for (const routes of [analyticsRoutes, promotionRoutes, reviewRoutes, inventoryRoutes, menuRoutes, publicRoutes, authRoutes, partnerRoutes, ownerRoutes, adminRoutes, ingestRoutes, sensorHistoryRoutes, userManagementRoutes, templateRoutes]) routes.register(api, deps);
   const serveStatic = createStaticHandler(config.staticDir);
 
   async function handle(req, res) {

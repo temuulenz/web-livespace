@@ -11,9 +11,9 @@
 // The selected object shows handles: corners and edges change its width and length
 // separately, the round knob turns it (Shift: 15° steps). A side panel takes exact numbers.
 // Classic objects that cannot turn by themselves become free-form objects when turned.
-// The server keeps only { preset, overrides }; free-form objects, counter size and angle,
-// the room (entrance, windows, corners, VIP) and new looks travel as a design file:
-// «Дизайн файл (JSON)» exports what js/simulation/designs/*.js expects.
+// The server keeps the whole layout (js/simulation/layout-sanitize.js): objects, room
+// (entrance, windows, corners, VIP), counter size and angle, look and free-form objects.
+// «Дизайн файл (JSON)» still exports what js/simulation/designs/*.js expects.
 import { FloorPlan, THEMES, lookTheme, doorOf, windowsOf } from '../../simulation/floor-plan.js';
 import { LAYOUTS, LAYOUT_IDS, DESIGNS, designFor, resolveLayout, arrangementOf } from '../../simulation/layouts.js';
 import { CATALOG, GROUPS, DEG, toLocal, toWorld, corners, aabb, contains, counterBox, counterPoint, counterFrame, counterFromFrame, makeItem, sanitizeItems } from '../../simulation/catalog.js';
@@ -21,6 +21,7 @@ import { clamp } from '../../dom.js';
 import { Snd } from '../../audio.js';
 import { store } from '../../storage.js';
 import { escapeHTML } from '../../../framework/index.js';
+import { sanitizeLook } from '../../simulation/layout-sanitize.js';
 
 const TEMPLATE_TEXT = { minimal: 'Цэвэр, цайвар өнгө, нимгэн шугам', artistic: 'Өнгөлөг, чимэглэл, гэрэлтүүлэгтэй' };
 const ROUND_DIRS = ['NESW', 'NS', 'EW', 'NES', 'N'];
@@ -174,7 +175,7 @@ function toItem(kind, o) {
 }
 const fin = (...v) => v.every(Number.isFinite), nums = (v, n) => Array.isArray(v) && v.length === n && v.every(Number.isFinite);
 // Check a pasted JSON (a layout config or a whole design file) before it reaches the engine.
-function cleanConfig(raw) {
+export function cleanConfig(raw) {
   const src = raw?.layout && typeof raw.layout === 'object' ? raw.layout : raw;
   if (!src || typeof src !== 'object' || Array.isArray(src)) throw new Error('JSON объект байх ёстой.');
   const ov = src.overrides && typeof src.overrides === 'object' ? src.overrides : {}, out = {};
@@ -193,7 +194,7 @@ function cleanConfig(raw) {
   if (ov.counter && fin(ov.counter.x, ov.counter.y)) out.counter = counterFromFrame(counterFrame(ov.counter));
   if (ov.door === null || (ov.door && SIDES.includes(ov.door.side) && fin(ov.door.at))) out.door = ov.door;
   if (ov.vip === null || (ov.vip && fin(ov.vip.x, ov.vip.y, ov.vip.w, ov.vip.h))) out.vip = ov.vip;
-  const look = src.look && typeof src.look === 'object' && typeof src.look.name === 'string' ? Object.fromEntries(['name', 'base', 'floorStyle', ...LOOK_FIELDS.map(([k]) => k)].filter(k => typeof src.look[k] === 'string').map(k => [k, src.look[k].slice(0, 30)])) : null;
+  const look = sanitizeLook(src.look);
   return { preset: LAYOUT_IDS.includes(src.preset) ? src.preset : 'minimal', overrides: out, ...(look ? { look } : {}), items: sanitizeItems(src.items) };
 }
 
@@ -212,7 +213,7 @@ export class LayoutEditor {
       <div class="le-look" data-le-lookform hidden></div>
       <div class="le-tools le-designs"><span class="le-lab">Кафены дизайн</span>${Object.values(DESIGNS).map(d => `<button type="button" class="chip" data-le-design="${escapeHTML(d.id)}">${escapeHTML(d.name)}</button>`).join('')}<small class="muted le-note" data-le-designnote></small></div>
       <div class="le-tools"><span class="le-lab">Нэмэх</span>${ADD.map(([k, l]) => `<button type="button" class="chip" data-le-add="${k}">+ ${l}</button>`).join('')}</div>
-      <div class="le-tools"><span class="le-lab">Өрөө</span>${ADD_ROOM.map(([k, l]) => `<button type="button" class="chip" data-le-add="${k}">+ ${l}</button>`).join('')}<small class="muted le-note">Орц, цонхыг чирж дурын хананд шилжүүлнэ. <b>Урьдчилан харах:</b> өрөөний тохиргоо (орц, цонх, булан, VIP өрөө), чөлөөт объект, лангууны хэмжээ, эргэлт болон шинэ загварыг сервер одоогоор хадгалахгүй — «Дизайн файл (JSON)»-оор хадгална.</small></div>
+      <div class="le-tools"><span class="le-lab">Өрөө</span>${ADD_ROOM.map(([k, l]) => `<button type="button" class="chip" data-le-add="${k}">+ ${l}</button>`).join('')}<small class="muted le-note">Орц, цонхыг чирж дурын хананд шилжүүлнэ. «Хадгалах» нь өрөөний тохиргоо (орц, цонх, булан, VIP өрөө), чөлөөт объект, лангууны хэмжээ, эргэлт болон шинэ загварыг хамт хадгална.</small></div>
       <details class="le-more"><summary>Бусад объект: ширээ, вандан, шилэн хуулт, хүүхдийн булан…</summary>${GROUPS.map(group).join('')}</details>
       <div class="le-tools le-sel"><span class="le-lab" data-le-name>Объект сонгоогүй</span>
         <button type="button" class="chip" data-le-act="rotate">Эргүүлэх</button><button type="button" class="chip" data-le-act="grow">Томсгох</button><button type="button" class="chip" data-le-act="shrink">Жижигрүүлэх</button><button type="button" class="chip" data-le-act="duplicate">Хуулбарлах</button><button type="button" class="chip" data-le-act="sensor">Мэдрэгчтэй эсэх</button><button type="button" class="chip le-del" data-le-act="delete">Устгах</button>
@@ -254,7 +255,7 @@ export class LayoutEditor {
 
   getLayout() {
     const items = (this.L.items || []).length ? { items: copy(this.L.items) } : {};
-    return { preset: this.preset, overrides: arrangementOf(this.L), ...(this.look ? { look: copy(this.look) } : {}), ...items };
+    return { preset: this.preset, overrides: arrangementOf(this.L), ...(this.look ? { look: copy(this.look) } : {}), ...items, ...(this.L.templateId ? { templateId: this.L.templateId } : {}) };
   }
   setLayout(layout) { this.init(layout); this.sel = null; this.renderLooks(); this.redraw(); this.sync(); }
   destroy() { this.events.abort(); cancelAnimationFrame(this.frame); this.fp.destroy(); }
@@ -308,7 +309,7 @@ export class LayoutEditor {
     this.root.querySelectorAll('[data-le-look]').forEach(b => { const on = !!this.look && this.customLooks[+b.dataset.leLook]?.name === this.look.name; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); });
     this.root.querySelectorAll('[data-le-design]').forEach(b => b.setAttribute('aria-pressed', b.dataset.leDesign === this.designId));
     const note = this.root.querySelector('[data-le-designnote]');
-    note.textContent = this.bound ? `Энэ кафе «${this.bound.name}» дизайн файлаас зураглалаа авдаг. Сервер дээр хадгалахад зөвхөн энгийн объектууд хадгалагдана; бүх өөрчлөлтөө «Дизайн файл (JSON)»-оор гаргаж файлдаа хуулна уу.` : 'Дизайн сонговол түүнийг энэ кафед ашиглах эхлэл болгоно.';
+    note.textContent = this.bound ? `Энэ кафе «${this.bound.name}» дизайн файлаас зураглалаа авдаг. Нэг зураглалтай үед дизайн файл нь серверт хадгалсан зураглалаас түрүүлж харагдана; дизайн файлаа шинэчлэх бол «Дизайн файл (JSON)»-оор гаргаж файлдаа хуулна уу.` : 'Дизайн сонговол түүнийг энэ кафед ашиглах эхлэл болгоно.';
     const [kind, i] = this.sel || [], f = kind ? frameOf(this.L, kind, i) : null, o = kind ? getObj(this.L, kind, i) : null;
     this.root.querySelector('[data-le-name]').textContent = kind ? label(this.L, kind, i) : 'Объект сонгоогүй';
     this.root.querySelector('[data-le-act="rotate"]').disabled = !kind || !(f?.cr || CONVERTIBLE.includes(kind));

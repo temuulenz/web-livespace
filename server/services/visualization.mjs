@@ -14,6 +14,8 @@
 // admin reviews it and saves it; nothing is published automatically.
 
 import { LAYOUTS, LAYOUT_IDS } from '../../js/simulation/layouts.js';
+import { isMultiPlan, sanitizeLook, sanitizeRoom, sanitizeCounterSize, sanitizeItems, sanitizePlans } from '../../js/simulation/layout-sanitize.js';
+import { TEMPLATE_ID } from '../../js/simulation/template-sanitize.js';
 
 const OLD_PRESETS = { classic: 'minimal', library: 'minimal', workspace: 'minimal', social: 'artistic', lounge: 'artistic' };
 
@@ -38,7 +40,17 @@ export const ruleBasedProvider = {
 };
 
 // Keep only values FloorPlan understands, so a bad suggestion cannot break the page.
+// A layout is either one plan { preset, overrides, look?, items? } or several plans
+// { version: 2, plans: [{ id, name, floor, order, layout }] } (js/simulation/layout-sanitize.js).
+// Each plan's layout gets exactly the one-plan checks below.
 export function sanitizeLayout(layout) {
+  if (isMultiPlan(layout)) return sanitizePlans(layout, sanitizePlanLayout);
+  return sanitizePlanLayout(layout);
+}
+
+// One plan. The classic fields below keep their rules and limits; a layout without the
+// newer fields (room, counter size, look, items) gives exactly the same result as before.
+function sanitizePlanLayout(layout) {
   if (!layout || typeof layout !== 'object') return null;
   const preset = LAYOUT_IDS.includes(layout.preset) ? layout.preset : OLD_PRESETS[layout.preset] || 'minimal';
   const overrides = {};
@@ -56,8 +68,12 @@ export function sanitizeLayout(layout) {
   if (src.rug === null || nums(src.rug, 4)) overrides.rug = src.rug;
   if (src.windowBar === null) overrides.windowBar = null;
   else if (src.windowBar && finite(src.windowBar.x, src.windowBar.w) && Array.isArray(src.windowBar.stools) && src.windowBar.stools.every(Number.isFinite) && nums(src.windowBar.label, 2)) overrides.windowBar = { x: src.windowBar.x, w: src.windowBar.w, stools: src.windowBar.stools.slice(0, 8), label: src.windowBar.label };
-  if (src.counter && finite(src.counter.x, src.counter.y)) overrides.counter = { x: Math.min(600, Math.max(28, src.counter.x)), y: Math.min(246, Math.max(24, src.counter.y)) };
-  return { preset, overrides };
+  if (src.counter && finite(src.counter.x, src.counter.y)) overrides.counter = { x: Math.min(600, Math.max(28, src.counter.x)), y: Math.min(246, Math.max(24, src.counter.y)), ...sanitizeCounterSize(src.counter) };
+  Object.assign(overrides, sanitizeRoom(src));
+  const look = sanitizeLook(layout.look), items = sanitizeItems(layout.items);
+  // templateId: which template (server/services/templates.mjs) the plan was copied from, for information only.
+  const templateId = typeof layout.templateId === 'string' && TEMPLATE_ID.test(layout.templateId) ? { templateId: layout.templateId } : {};
+  return { preset, overrides, ...(look ? { look } : {}), ...(items.length ? { items } : {}), ...templateId };
 }
 
 export function createCustomizer({ provider = ruleBasedProvider } = {}) {

@@ -72,32 +72,98 @@ try {
       const href = document.querySelector('.dis-details').hash;
       return { href, y: searchElement.getBoundingClientRect().y };
     })()`);
-    assert.ok(await evaluate(`(() => {
-      const buttons = [...document.querySelectorAll('.dis-chips button')];
-      return buttons.length === 5 && buttons.every(button => button.offsetWidth > 0) &&
-        new Set(buttons.map(button => button.offsetTop)).size === 1;
-    })()`));
+    // Under the search: only the four purposes.
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.dis-chips button')].map(b => b.textContent.trim())`), ['Сурах', 'Ажиллах', 'Найзуудтай', 'Тухтай']);
+    assert.equal(await evaluate(`(() => { const buttons = [...document.querySelectorAll('.dis-chips button')]; return buttons.every(b => b.offsetWidth > 0) && new Set(buttons.map(b => b.offsetTop)).size === 1; })()`), true, 'one line');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-near [data-near-purpose], .dis-near [data-near-show]').length`), 0, 'the nearby section has no buttons of its own');
     assert.ok(await evaluate(`document.querySelectorAll('.dis-card').length > 0 && document.querySelectorAll('.dis-card').length <= 4`));
     assert.equal(await evaluate(`document.querySelector('.dis-map').hash`), '#explore');
     assert.match(await evaluate(`document.querySelector('.dis-art img').currentSrc`), /cafe-dessert\.webp$/);
     assert.equal(await evaluate(`document.querySelectorAll('#miniMap,.dis-window .mk').length`), 0);
     assert.equal(await evaluate(`document.querySelectorAll('[data-dis-dot]:not([hidden])').length`), 5);
+    // Stories: the arrow shows the next café of the same category; after five cafés the next category follows.
+    const story = () => evaluate(`[document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot, document.querySelector('.dis-details').hash]`);
+    const seen = [await story()];
+    for (let n = 0; n < 4; n++) { await click('[data-dis-step="1"]'); seen.push(await story()); }
+    assert.deepEqual(seen.map(([category]) => category), ['near', 'near', 'near', 'near', 'near']);
+    assert.equal(new Set(seen.map(([, cafe]) => cafe)).size, 5, 'five different cafés, one after another');
+    assert.ok(await evaluate(`Number(getComputedStyle(document.querySelector('[data-dis-dot="near"]')).getPropertyValue('--p')) >= 0.8`), 'the category bar fills café by café');
     await click('[data-dis-step="1"]');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'dessert');
+    assert.notEqual((await story())[1], seen[4][1], 'the next category does not repeat the café on screen');
+    await click('[data-dis-dot="near"]'); await click('[data-dis-dot="dessert"]');
     assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'dessert');
     assert.match(await evaluate(`document.querySelector('.dis-feature p').textContent`), /^Жишээ ·/);
     await waitFor(`document.querySelector('.dis-art img').currentSrc.endsWith('/cafe-bakery-desktop.webp') && document.querySelector('.dis-art img').naturalWidth > 0`);
-    await click('[data-dis-step="1"]');
+    await click('[data-dis-dot="work"]');
     assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'work');
     assert.match(await evaluate(`document.querySelector('.dis-copy-panel[data-active] h1').textContent`), /Ажиллахад/);
     assert.ok(await evaluate(`document.querySelector('#hq') === window.searchElement`));
     assert.equal(await evaluate(`window.searchElement.getBoundingClientRect().y`), before.y);
     const grouping = await evaluate(`import('/js/cafes.js').then(m => [...document.querySelectorAll('.dis-details,.dis-card a')].every(a => m.byId(a.hash.slice(6)).tags.includes('Ажиллах')))`);
     assert.equal(grouping, true);
+    await click('[data-dis-dot="near"]');
+    assert.equal(await evaluate(`document.querySelector('.dis-details').hash`), before.href);
+    // Back from the first café of a category goes to the last story of the previous one.
     await click('[data-dis-step="-1"]');
-    await click('[data-dis-step="-1"]');
+    assert.notEqual(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'near');
+    await click('[data-dis-step="1"]');
     assert.equal(await evaluate(`document.querySelector('.dis-details').hash`), before.href);
     await click('.dis-details');
     await waitFor(`location.hash === ${JSON.stringify(before.href)} && !!document.querySelector('.cd')`);
+  });
+  await check('the four purposes under the search filter the stories and the nearby cafés, and toggle off again', async () => {
+    await navigate('#home');
+    const shown = () => evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); const ids = [...document.querySelectorAll('.dis-details, .dis-card a, .dis-near-cards a[href^="#cafe-"]')].map(a => decodeURIComponent(a.hash.slice(6))); return ids.map(id => byId(id)?.tags || []); })()`);
+    await click('[data-dis-purpose="Сурах"]');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-purpose="Сурах"]').getAttribute('aria-pressed')`), 'true');
+    const study = await shown();
+    assert.ok(study.length > 0 && study.every(tags => tags.includes('Сурах')), JSON.stringify(study));
+    await click('[data-dis-purpose="Найзуудтай"]');
+    assert.ok((await shown()).every(tags => tags.includes('Сурах') && tags.includes('Найзуудтай')));
+    await click('[data-dis-purpose="Сурах"]'); await click('[data-dis-purpose="Найзуудтай"]');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-chips [aria-pressed="true"]').length`), 0);
+    assert.ok((await shown()).some(tags => !tags.includes('Сурах')), 'all cafés again');
+  });
+  await check('card-stack showcase: front + two back cards, thumbnails select entries, unknown live chips stay hidden, live values update in place', async () => {
+    await navigate('#home');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-stack .dis-sc-front').length`), 1);
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-stack .dis-sc-card-back').length`), 2);
+    assert.ok(await evaluate(`document.querySelector('.dis-sc-front').contains(document.querySelector('.dis-art img'))`), '.dis-art img is the front card photo');
+    // Thumbnails: one per entry of the cycle; a click selects that entry.
+    assert.equal(await evaluate(`document.querySelectorAll('[data-dis-thumb]').length`), 5);
+    await click('[data-dis-thumb="work"]');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`), 'work');
+    assert.equal(await evaluate(`document.querySelector('[data-dis-thumb][aria-pressed="true"]').dataset.disThumb`), 'work');
+    await click('[data-dis-thumb="near"]');
+    // Demo cafés: the pill keeps the ДЕМО label; seat counts are never derived, so that chip stays hidden.
+    assert.match(await evaluate(`document.querySelector('[data-dis-live]').textContent`), /^ДЕМО · (Сул|Дунд|Дүүрэн)$/);
+    assert.equal(await evaluate(`document.querySelector('[data-dis-chip="seats"]').hidden`), true);
+    const id = await evaluate(`decodeURIComponent(document.querySelector('.dis-details').hash.slice(6))`);
+    await evaluate(`window.__front = document.querySelector('.dis-sc-card')`);
+    await evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); const { platform } = await import('/js/services/platform.js');
+      Object.assign(byId(${JSON.stringify(id)}), { sound: 0, wifi: 0, occ: null }); platform.bus.emit('cafe:updated', ${JSON.stringify(id)}); })()`);
+    await waitFor(`document.querySelector('[data-dis-chip="noise"]').hidden && document.querySelector('[data-dis-chip="wifi"]').hidden`);
+    assert.equal(await evaluate(`document.querySelector('[data-dis-occ]').hidden`), true);
+    assert.equal(await evaluate(`document.querySelector('[data-dis-live]').textContent`), 'ДЕМО');
+    assert.equal(await evaluate(`window.__front === document.querySelector('.dis-sc-card')`), true, 'updated in place, not rebuilt');
+  });
+  await check('card-stack showcase keeps the first screen: map banner at 1440×900, whole showcase at 390×844', async () => {
+    try {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+      await navigate('#home');
+      const desktop = await evaluate(`({ banner: document.querySelector('.dis-map').getBoundingClientRect().bottom, hero: document.querySelector('.dis-hero').getBoundingClientRect().height })`);
+      assert.ok(desktop.banner <= 900, `map banner bottom ${desktop.banner}`);
+      assert.ok(desktop.hero <= 435 + 20, `hero height ${desktop.hero}`);
+      await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+      await navigate('#home');
+      const phone = await evaluate(`(() => { const r = document.querySelector('.dis-showcase').getBoundingClientRect(); const go = document.querySelector('.dis-sc-go').getBoundingClientRect(); const thumbs = document.querySelector('.dis-sc-thumbs').getBoundingClientRect();
+        return { bottom: r.bottom, go: go.bottom, thumbs: thumbs.bottom, visibleChips: [...document.querySelectorAll('[data-dis-chip]')].filter(c => c.getClientRects().length).map(c => c.dataset.disChip) }; })()`);
+      assert.ok(Math.max(phone.bottom, phone.go, phone.thumbs) <= 844 - 65, JSON.stringify(phone));
+      assert.ok(phone.visibleChips.every(chip => chip === 'noise'), 'only the noise chip on phones');
+    } finally {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
   });
   await check('search and its controls stay fixed through every desktop category', async () => {
     try {
@@ -155,6 +221,55 @@ try {
     await waitFor(`location.hash === '#cafes' && !!document.querySelector('#cgrid')`);
     await evaluate(`history.forward()`);
     await waitFor(`location.hash === '#explore' && !!document.querySelector('#exMap')`);
+  });
+  await check('several floor plans: tabs above the plan, only the visible plan runs, one-plan cafés show no tabs', async () => {
+    const layout = { version: 2, plans: [
+      { id: 'hall-a', name: 'Hall A', floor: 1, order: 0, layout: { preset: 'minimal', overrides: {} } },
+      { id: 'hall-b', name: 'Hall B', floor: 1, order: 1, layout: { preset: 'artistic', overrides: {}, items: [{ id: 'wall-1', type: 'wall', x: 400, y: 260, w: 12, h: 300 }] } },
+      { id: 'upstairs', name: 'Upstairs', floor: 2, order: 2, layout: { preset: 'minimal', overrides: { door: { side: 'left', at: 120 } }, items: [{ id: 'stairs-1', type: 'stairs', x: 110, y: 200 }] } }
+    ] };
+    await navigate('#cafe-F');
+    assert.equal(await evaluate(`!!document.querySelector('.lp-plans, [data-lp-plan]')`), false, 'a café with one plan has no tabs');
+    const open = async () => {
+      await navigate('#home');
+      await evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); byId('A').visualization = { status: 'ready', layout: ${JSON.stringify(layout)} }; location.hash = '#cafe-A'; })()`);
+      await waitFor(`!!document.querySelector('.lp-plans [data-lp-plan]') && !!document.querySelector('#planWrap canvas')`);
+      await evaluate(`__advance(5)`);
+    };
+    await open();
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('[data-lp-plan]')].map(t => t.textContent)`), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'hall-a');
+    assert.match(await evaluate(`document.querySelector('.lp-plans').textContent`), /Нийт кафены хэмжилтээр/);
+    // Switching tabs destroys the hidden plan: one canvas, and the frame count does not grow.
+    const settle = async () => { await evaluate(`__advance(5)`); await delay(120); await evaluate(`__advance(5)`); return evaluate(`__pendingFrames()`); };
+    await evaluate(`window.__cv = document.querySelector('#planWrap canvas')`);
+    await click('[data-lp-plan="upstairs"]');
+    const frames = await settle();
+    assert.equal(await evaluate(`document.querySelectorAll('#planWrap canvas').length`), 1);
+    assert.equal(await evaluate(`window.__cv.isConnected`), false, 'the old plan was removed');
+    for (const id of ['hall-a', 'hall-b', 'upstairs', 'hall-a', 'upstairs']) await click(`[data-lp-plan="${id}"]`);
+    assert.ok(await settle() <= frames, 'no leaked animation frames');
+    assert.equal(await evaluate(`document.querySelectorAll('#planWrap canvas').length`), 1);
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'upstairs');
+    // Keyboard: arrows move between tabs and wrap around.
+    await evaluate(`document.querySelector('[data-lp-plan="upstairs"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    assert.equal(await evaluate(`document.activeElement.dataset.lpPlan`), 'hall-a');
+    await evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))`);
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'hall-b');
+    await click('[data-view="table"]'); await click('[data-view="plan"]');
+    // The last tab is remembered per café.
+    await open();
+    assert.equal(await evaluate(`document.querySelector('[data-lp-plan][aria-selected="true"]').dataset.lpPlan`), 'hall-b');
+    try {
+      for (const width of [320, 390]) {
+        await send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: true });
+        await delay(150);
+        assert.ok(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), `no page scroll at ${width}`);
+        assert.ok(await evaluate(`document.querySelector('.lp-tabs').getBoundingClientRect().right <= innerWidth`), `tabs fit at ${width}`);
+      }
+    } finally {
+      await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    }
   });
   await check('desktop header stays aligned across navigation routes', async () => {
     const layout = () => evaluate(`[...document.querySelectorAll('.hd, .hd .logo, .hd .nav a, .hd-r')].map(el => {
@@ -489,21 +604,14 @@ try {
   await check('mobile carousel swipes and keyboard dialogs preserve the page', async () => {
     await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 660, deviceScaleFactor: 1, mobile: true });
     await navigate('#home');
-    assert.ok(await evaluate(`(() => {
-      const row = document.querySelector('.dis-chips');
-      const buttons = [...row.querySelectorAll('button')];
-      row.scrollLeft = 60;
-      const scrolls = row.scrollLeft > 0;
-      row.scrollLeft = 0;
-      return buttons.length === 5 && row.scrollWidth > row.clientWidth && scrolls &&
-        new Set(buttons.map(button => button.offsetTop)).size === 1;
-    })()`));
+    assert.equal(await evaluate(`(() => { const row = document.querySelector('.dis-chips'), buttons = [...row.querySelectorAll('button')]; return buttons.length === 4 && new Set(buttons.map(b => b.offsetTop)).size === 1 && document.documentElement.scrollWidth <= innerWidth; })()`), true, 'four purposes on one line, no page scroll');
+    const swiped = await evaluate(`document.querySelector('.dis-details').hash`);
     const y = await evaluate(`Math.round(document.querySelector('.dis-art').getBoundingClientRect().top + 66)`);
     await send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 280, y }] });
     await send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 160, y }] });
     await send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-    await waitFor(`document.querySelector('[data-dis-dot="dessert"]').getAttribute('aria-current') === 'true'`);
-    await waitFor(`document.querySelector('.dis-art img').currentSrc.endsWith('/cafe-pastry-cartoon.webp') && document.querySelector('.dis-art img').naturalWidth > 0`);
+    // A swipe shows the next story: another café of the same category.
+    await waitFor(`document.querySelector('.dis-details').hash !== ${JSON.stringify(swiped)} && document.querySelector('[data-dis-dot="near"]').getAttribute('aria-current') === 'true'`);
     const filterOffset = await evaluate(`(() => {
       const button = document.querySelector('#hs .dis-filter').getBoundingClientRect();
       const icon = document.querySelector('#hs .dis-filter svg').getBoundingClientRect();

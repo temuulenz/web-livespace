@@ -40,7 +40,7 @@ test('menu CRUD, publication, discounts, variants, tenant denial and safe archiv
  }finally{db.close();}
 });
 test('D1 and Node menu schemas stay identical; database rejects cross-tenant foreign keys',()=>{
- assert.equal(readFileSync(new URL('../cloudflare/migrations/0009_menu.sql',import.meta.url),'utf8'),'-- Phase 11A: additive menu schema.\n'+MENU_SCHEMA);
+ assert.equal(readFileSync(new URL('../cloudflare/migrations/0009_menu.sql',import.meta.url),'utf8').replace(/\r\n/g,'\n'),'-- Phase 11A: additive menu schema.\n'+MENU_SCHEMA);
  const {db}=fixture();try{assert.throws(()=>db.prepare("INSERT INTO menu_items(id,cafe_id,category_id,name,base_price,created_at,updated_at) VALUES('bad','a','missing','x',0,'x','x')").run(),/FOREIGN KEY/);}finally{db.close();}
 });
 test('bulk mutations roll back and CSV confirmation is explicit and idempotent',async()=>{

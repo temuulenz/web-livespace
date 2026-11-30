@@ -313,10 +313,12 @@ test('menu URLs stay stable, public cache follows publication and version, and p
     assert.equal((await request(menu,'GET',null,'owner',outage)).status,503);
     assert.equal((await request(menu,'GET',null,'other')).status,404);
     assert.equal((await request(menu,'GET',null,'root')).headers.get('cache-control'),'private, no-cache');
+    assert.equal((await request(menu,'GET',null,'admin')).status,200);
+    assert.equal((await request(menu.replace('/owner/','/admin/'),'GET',null,'admin')).status,403);
     await run(env.DB,"UPDATE menu_items SET published=0 WHERE id='product'");
     assert.equal((await request(publicMenu,'GET',null,null,outage)).status,404);
     await run(env.DB,"UPDATE menu_items SET published=1 WHERE id='product'");
-    item=(await data(await request(menu,'PUT',{version:item.version,image:image(png,'image/png')},'owner'))).item;
+    item=(await data(await request(menu,'PUT',{version:item.version,image:image(png,'image/png')},'admin'))).item;
     const newer=await request(publicMenu,'GET',null,null,env,{'if-none-match':etag});
     assert.equal(newer.status,200);
     assert.equal(newer.headers.get('content-type'),'image/webp');

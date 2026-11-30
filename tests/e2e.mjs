@@ -7,7 +7,7 @@ import WebSocket from 'ws';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { delay, root, startBrowser } from './support/browser.mjs';
-import { ADMIN, startServer } from './support/server.mjs';
+import { ADMIN, startServer, tinyJpeg } from './support/server.mjs';
 import { runSimulator, simulatorOptions } from '../scripts/sensor-simulator.mjs';
 
 const output = join(root, '.artifacts', 'e2e');
@@ -459,6 +459,16 @@ try {
     await submit({ base_price: '9000' });
     ({ products: [product] } = await pageFetch('/api/v1/cafes/' + cafeId + '/menu'));
     assert.equal(product.base_price, 9000);
+    // Products are cards with their photo: add one through the owner API and see it on the card.
+    const ownerProduct = (await pageFetch(ownerBase + '/menu/products/' + product.id)).item;
+    const uploaded = await pageFetch(ownerBase + '/menu/products/' + product.id + '/image', 'PUT', { image: tinyJpeg(), version: ownerProduct.version });
+    assert.ok(uploaded.item?.image_ref, JSON.stringify(uploaded));
+    await click('[data-om-kind="categories"]'); await waitFor(`!!document.querySelector('.me-list')`);
+    await click('[data-om-kind="products"]');
+    await waitFor(`!!document.querySelector('.om-grid .om-card img') && document.querySelector('.om-grid .om-card img').naturalWidth > 0`, 200);
+    assert.match(await evaluate(`document.querySelector('.om-card').innerText`), /Нийтэлсэн латте[\s\S]*9[,\s ]?000/);
+    await evaluate(`document.querySelector('.om-grid').scrollIntoView({ block: 'center' })`);
+    await shot('owner-menu-cards');
     await click('[data-om-kind="variants"]');
     await waitFor(`!!document.querySelector('[data-om-new]')`);
     await click('[data-om-new]');
@@ -499,25 +509,221 @@ try {
     await waitFor(`!!document.querySelector('[data-om-ask="${product.id}"]')`);
     await click(`[data-om-ask="${product.id}"]`);
     await click(`[data-om-archive="${product.id}"]`);
-    await waitFor(`document.querySelector('.om .me-list')?.textContent.includes('Архивласан')`);
+    await waitFor(`document.querySelector('.om .om-grid')?.textContent.includes('Архивласан')`);
     assert.equal((await pageFetch('/api/v1/cafes/' + cafeId + '/menu')).products.length, 0);
   });
 
-  await check('autoplay advances after seven seconds, pauses on focus and respects reduced motion', async () => {
+  await check('autoplay advances after seven seconds, pauses on focus inside the showcase and respects reduced motion', async () => {
     await go('#home');
-    const active = () => evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot`);
+    // The story on screen: its category and its café (autoplay moves café by café).
+    const active = () => evaluate(`document.querySelector('[data-dis-dot][aria-current="true"]').dataset.disDot + ' ' + (document.querySelector('.dis-details')?.hash || '')`);
     const start = await active();
     await delay(7300);
     assert.notEqual(await active(), start);
-    await evaluate(`document.querySelector('#hq').focus()`);
+    // Autoplay pauses only while focus is inside the featured-café showcase.
+    await evaluate(`document.querySelector('.dis-showcase [data-dis-step="1"]').focus()`);
     const held = await active();
     await delay(7400);
     assert.equal(await active(), held);
-    await evaluate(`document.querySelector('#hq').blur()`);
+    await evaluate(`document.activeElement.blur()`);
     await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     await delay(7400);
     assert.equal(await active(), held);
     await send('Emulation.setEmulatedMedia', { features: [] });
+  });
+
+  await check('several floor plans: a test café gets Hall A, Hall B and Upstairs in the admin editor; save, reload, export/import, delete; public page and owner dashboard', async () => {
+    // Disposable test database only: one seeded café becomes the multi-plan test café.
+    const db = server.app.deps.db, id = 'B', session = `import('/js/services/platform.js').then(({ platform }) => platform.session`;
+    db.prepare('UPDATE cafes SET name = ? WHERE id = ?').run('Туршилтын кафе (олон зураглал)', id);
+    db.prepare("INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES('multi-owner','multi-owner@test.local',?,'Олон зураглал','owner',?)").run(await hashPassword('multi-owner-password'), new Date().toISOString());
+    db.prepare("UPDATE cafes SET owner_id = 'multi-owner' WHERE id = ?").run(id);
+    const admin = async () => {
+      await evaluate(`${session}.logout()).catch(() => {})`); await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+      await go('#home'); await go('#admin?tab=cafes');
+      await waitFor(`!!document.querySelector('[data-open-cafe="${id}"]')`); await click(`[data-open-cafe="${id}"]`);
+      await waitFor(`!!document.querySelector('[data-lp-tab]') && !!document.querySelector('[data-lp-editor]:not([hidden]) canvas')`);
+    };
+    const tabs = () => evaluate(`[...document.querySelectorAll('[data-lp-tab]')].map(t => t.textContent)`);
+    const visible = selector => `[data-lp-editor]:not([hidden]) ${selector}`;
+    const exported = async () => { await click('[data-lp-act="export"]'); return JSON.parse(await evaluate(`document.querySelector('[data-lp-json]').value`)); };
+    const items = (layout, plan) => (layout.plans.find(p => p.id === plan).layout.items || []).map(i => i.type);
+    const stored = () => evaluate(`fetch('/api/v1/admin/cafes/${id}').then(r => r.json()).then(d => d.cafe.visualization)`);
+    const save = async () => {
+      const before = JSON.stringify(await stored());
+      await evaluate(`(() => { const f = document.querySelector('[data-form="saveVisualization"]'); f.vstatus.value = 'ready'; f.requestSubmit(); })()`);
+      for (let i = 0; i < 100 && JSON.stringify(await stored()) === before; i++) await delay(50);
+      return (await stored()).layout;
+    };
+    const addPlan = async (name, floor, start) => {
+      await click('[data-lp-act="new"]'); await fill('[data-lp-newname]', name);
+      await evaluate(`(() => { document.querySelector('[data-lp-newfloor]').value = '${floor}'; document.querySelector('[data-lp-start]').value = '${start}'; })()`);
+      await click('[data-lp-act="create"]');
+    };
+    await admin();
+    // One plan: one tab, no plan settings; the café keeps the old format until a second plan exists.
+    assert.deepEqual(await tabs(), ['Үндсэн танхим']);
+    assert.equal(await evaluate(`!!document.querySelector('[data-lp-name]')`), false);
+    await addPlan('Hall B', 1, 'empty');
+    await click(visible('[data-le-item="wall"]'));
+    await addPlan('Upstairs', 2, 'minimal');
+    await click(visible('[data-le-item="stairs"]'));
+    await click('[data-lp-tab="main"]');
+    await evaluate(`(() => { const input = document.querySelector('[data-lp-name]'); input.value = 'Hall A'; input.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    // Undo/redo and unsaved changes belong to each plan.
+    await click('[data-lp-tab="upstairs"]'); await click(visible('[data-le-act="undo"]'));
+    let layout = await exported();
+    assert.deepEqual(items(layout, 'upstairs'), []); assert.deepEqual(items(layout, 'hall-b'), ['wall']);
+    await click(visible('[data-le-act="redo"]'));
+    layout = await exported();
+    assert.deepEqual(items(layout, 'upstairs'), ['stairs']);
+    let saved = await save();
+    assert.equal(saved.version, 2);
+    assert.deepEqual(saved.plans.map(p => [p.id, p.name, p.floor]), [['main', 'Hall A', 1], ['hall-b', 'Hall B', 1], ['upstairs', 'Upstairs', 2]]);
+    assert.deepEqual(items(saved, 'hall-b'), ['wall']); assert.deepEqual(items(saved, 'upstairs'), ['stairs']);
+    // Reload, then export → delete → import gives the same plans back.
+    await admin();
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    await evaluate(`document.querySelector('.lp-admin').scrollIntoView()`);
+    await shot('multi-plan-admin');
+    const all = await exported();
+    await evaluate(`window.confirm = () => true`);
+    await click('[data-lp-tab="upstairs"]'); await click('[data-lp-act="delete"]');
+    assert.equal((await tabs()).length, 2);
+    await evaluate(`document.querySelector('[data-lp-json]').value = ${JSON.stringify(JSON.stringify(all))}`); await click('[data-lp-act="import"]');
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall A', '1-р давхар · Hall B', '2-р давхар · Upstairs']);
+    assert.deepEqual(await exported(), all);
+    await click('[data-lp-tab="hall-b"]'); await click('[data-lp-act="left"]');
+    assert.deepEqual(await tabs(), ['1-р давхар · Hall B', '1-р давхар · Hall A', '2-р давхар · Upstairs']);
+    saved = await save();
+    assert.deepEqual(saved.plans.map(p => p.id), ['hall-b', 'main', 'upstairs']);
+    // Public page: tabs above the plan, café-level numbers, only the open plan is drawn.
+    await evaluate(`${session}.logout())`);
+    await navigateDocument('Page.navigate', { url: `${origin}/?plans=1#cafe-${id}` });
+    await waitFor(`document.querySelectorAll('.lp-plans [data-lp-plan]').length === 3 && !!document.querySelector('#planWrap canvas')`, 200);
+    await click('[data-lp-plan="upstairs"]');
+    await waitFor(`document.querySelector('[data-lp-plan="upstairs"]').getAttribute('aria-selected') === 'true'`);
+    assert.equal(await evaluate(`document.querySelectorAll('#planWrap canvas').length`), 1);
+    await evaluate(`document.querySelector('.plan-card').scrollIntoView()`);
+    await shot('multi-plan-public');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await delay(300);
+    assert.ok(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), 'no horizontal scroll at 390 px');
+    await evaluate(`document.querySelector('.lp-plans').scrollIntoView({ block: 'center' })`);
+    await shot('multi-plan-public-390');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    // Owner dashboard: the same tabs; switching keeps one canvas.
+    await evaluate(`${session}.login({ email: 'multi-owner@test.local', password: 'multi-owner-password' }))`);
+    await go('#home'); await go('#owner');
+    await waitFor(`!!document.querySelector('[data-own-tab="today"]')`, 200); await click('[data-own-tab="today"]');
+    await waitFor(`!!document.querySelector('.own-vis')`, 200);
+    await evaluate(`(() => { const d = document.querySelector('details.own-vis'); if (d && !d.open) document.querySelector('[data-own-open="vis"]').click(); })()`);
+    await waitFor(`document.querySelectorAll('[data-own-plantabs] [data-lp-plan]').length === 3 && !!document.querySelector('.own-plan canvas')`, 200);
+    await click('[data-own-plantabs] [data-lp-plan="main"]');
+    await waitFor(`document.querySelector('[data-own-plantabs] [data-lp-plan="main"]').getAttribute('aria-selected') === 'true'`);
+    assert.equal(await evaluate(`document.querySelectorAll('.own-plan canvas').length`), 1);
+    await evaluate(`document.querySelector('.own-vis').scrollIntoView(); scrollBy(0, -150)`);
+    await shot('multi-plan-owner');
+    // Back to one plan: deleting plans saves the old one-plan format again.
+    await admin();
+    await evaluate(`window.confirm = () => true`);
+    await click('[data-lp-tab="upstairs"]'); await click('[data-lp-act="delete"]');
+    await click('[data-lp-tab="hall-b"]'); await click('[data-lp-act="delete"]');
+    assert.deepEqual(await tabs(), ['Hall A']);
+    saved = await save();
+    assert.equal(saved.version, undefined); assert.equal(saved.preset, 'artistic');
+    await evaluate(`${session}.logout())`);
+  });
+
+  await check('floor-plan templates: admin creates «Артистик — дулаан», applies it to Hall B of the test café; the public page shows its colours; deleting it leaves the café unchanged', async () => {
+    const id = 'B', session = `import('/js/services/platform.js').then(({ platform }) => platform.session`;
+    const FLOOR = '#9FD3E8'; // a light blue no built-in template uses
+    await evaluate(`${session}.logout()).catch(() => {})`); await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+    // The multi-plan test café (disposable database): Hall A, Hall B and Upstairs.
+    const plans = { version: 2, plans: [
+      { id: 'hall-a', name: 'Hall A', floor: 1, order: 0, layout: { preset: 'artistic', overrides: {} } },
+      { id: 'hall-b', name: 'Hall B', floor: 1, order: 1, layout: { preset: 'minimal', overrides: {} } },
+      { id: 'upstairs', name: 'Upstairs', floor: 2, order: 2, layout: { preset: 'minimal', overrides: {} } }] };
+    assert.equal((await pageFetch(`/api/v1/admin/cafes/${id}/visualization`, 'PUT', { status: 'ready', layout: plans })).visualization.layout.plans.length, 3);
+    // «Загварын сан»: built-ins with live previews, then a new template from Артистик.
+    await go('#home'); await go('#admin?tab=templates');
+    await waitFor(`document.querySelectorAll('[data-tpl-id]').length >= 2 && document.querySelectorAll('[data-tpl-preview] canvas').length >= 2`, 200);
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('[data-tpl-id]')].slice(0, 2).map(c => c.dataset.tplId)`), ['minimal', 'artistic']);
+    assert.equal(await evaluate(`!!document.querySelector('[data-tpl-id="minimal"] [data-tpl-act="delete"]')`), false, 'built-ins cannot be deleted');
+    await evaluate(`document.querySelector('[data-tpl-newbase]').value = 'artistic'`); await click('[data-tpl-act="new"]');
+    await waitFor(`!!document.querySelector('.tpl-edit [data-tpl-canvas] canvas')`, 200);
+    await fill('[data-tpl="name"]', 'Артистик — дулаан'); await fill('[data-tpl="id"]', 'artistic-warm');
+    await evaluate(`(() => { const s = document.querySelector('[data-tpl="floorStyle"]'); s.value = 'tiles'; s.dispatchEvent(new Event('change', { bubbles: true })); const f = document.querySelector('[data-tpl="floor"]'); f.value = '${FLOOR.toLowerCase()}'; f.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await click('[data-tpl-act="save"]');
+    await waitFor(`!!document.querySelector('[data-tpl-id="artistic-warm"] [data-tpl-preview] canvas') && !document.querySelector('.tpl-edit')`, 200);
+    await evaluate(`document.querySelector('[data-tpl-id="artistic-warm"]').scrollIntoView({ block: 'center' })`);
+    await shot('templates-library');
+    const listed = await pageFetch('/api/v1/templates');
+    const made = listed.templates.find(t => t.id === 'artistic-warm');
+    assert.deepEqual([made.name, made.base, made.look.floorStyle, made.look.floor, made.builtIn], ['Артистик — дулаан', 'artistic', 'tiles', FLOOR, false]);
+    // Apply it to Hall B only (colours), save, reload.
+    await go('#home'); await go('#admin?tab=cafes');
+    await waitFor(`!!document.querySelector('[data-open-cafe="${id}"]')`); await click(`[data-open-cafe="${id}"]`);
+    await waitFor(`!!document.querySelector('[data-lp-tab="hall-b"]') && !!document.querySelector('[data-tp-select] option[value="artistic-warm"]')`, 200);
+    await click('[data-lp-tab="hall-b"]');
+    await evaluate(`(() => { document.querySelector('[data-tp-select]').value = 'artistic-warm'; document.querySelector('[data-tp-mode]').value = 'look'; })()`);
+    await click('[data-tp-act="apply"]');
+    assert.match(await evaluate(`document.querySelector('[data-tp-msg]').textContent`), /Hall B/);
+    await evaluate(`document.querySelector('.lp-admin').scrollIntoView()`);
+    await shot('templates-admin-picker');
+    const before = JSON.stringify((await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization);
+    await evaluate(`(() => { const f = document.querySelector('[data-form="saveVisualization"]'); f.vstatus.value = 'ready'; f.requestSubmit(); })()`);
+    for (let i = 0; i < 100 && JSON.stringify((await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization) === before; i++) await delay(50);
+    const saved = (await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization.layout;
+    const plan = name => saved.plans.find(p => p.id === name).layout;
+    assert.deepEqual([plan('hall-b').templateId, plan('hall-b').look.floor, plan('hall-b').preset], ['artistic-warm', FLOOR, 'artistic']);
+    assert.equal(plan('hall-a').look, undefined, 'other plans are unchanged'); assert.equal(plan('upstairs').templateId, undefined);
+    // Public page: Hall B is drawn with the template's floor colour, Hall A is not.
+    await evaluate(`${session}.logout())`);
+    await navigateDocument('Page.navigate', { url: `${origin}/?templates=1#cafe-${id}` });
+    await waitFor(`document.querySelectorAll('.lp-plans [data-lp-plan]').length === 3 && !!document.querySelector('#planWrap canvas')`, 200);
+    const share = `(() => { const cv = document.querySelector('#planWrap canvas'), x = cv.getContext('2d'), d = x.getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let i = 0; i < d.length; i += 16) if (Math.abs(d[i] - 0x9F) + Math.abs(d[i + 1] - 0xD3) + Math.abs(d[i + 2] - 0xE8) < 12) n++; return n / (d.length / 16); })()`;
+    await click('[data-lp-plan="hall-a"]'); await delay(400);
+    const hallA = await evaluate(share);
+    await click('[data-lp-plan="hall-b"]'); await delay(400);
+    const hallB = await evaluate(share);
+    assert.ok(hallB > 0.2 && hallA < 0.02, `floor colour share: Hall B ${hallB}, Hall A ${hallA}`);
+    await evaluate(`document.querySelector('.plan-card').scrollIntoView()`);
+    await shot('templates-public-hall-b');
+    // Deleting the template leaves the café as saved.
+    await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+    await go('#home'); await go('#admin?tab=templates');
+    await waitFor(`!!document.querySelector('[data-tpl-id="artistic-warm"] [data-tpl-act="delete"]')`, 200);
+    await evaluate(`window.confirm = () => true`); await click('[data-tpl-id="artistic-warm"] [data-tpl-act="delete"]');
+    await waitFor(`!document.querySelector('[data-tpl-id="artistic-warm"]')`);
+    assert.equal((await pageFetch('/api/v1/templates')).templates.some(t => t.id === 'artistic-warm'), false);
+    assert.deepEqual((await pageFetch(`/api/v1/admin/cafes/${id}`)).cafe.visualization.layout, saved);
+    await evaluate(`${session}.logout())`);
+  });
+
+  await check('admin registers a café with only its name, then hands it to the owner from the café page', async () => {
+    const session = `import('/js/services/platform.js').then(({ platform }) => platform.session`;
+    await evaluate(`${session}.logout()).catch(() => {})`); await evaluate(`${session}.login(${JSON.stringify(ADMIN)}))`);
+    await go('#home'); await go('#admin?tab=cafes');
+    await waitFor(`!!document.querySelector('.adm-new summary')`, 200);
+    await click('.adm-new summary');
+    await evaluate(`document.querySelector('[data-new-cafe]').requestSubmit()`);
+    await waitFor(`!document.querySelector('[data-new-msg]').hidden`);
+    assert.match(await evaluate(`document.querySelector('[data-new-msg]').textContent`), /нэр/);
+    await fill('[data-new-cafe] [name="name"]', 'Урьдчилан бүртгэсэн кафе');
+    await evaluate(`document.querySelector('[data-new-cafe] [name="district"]').value = 'Баянгол'`);
+    await evaluate(`document.querySelector('[data-new-cafe]').requestSubmit()`);
+    await waitFor(`!!document.querySelector('.adm-cafe') && document.querySelector('.adm-cafe').innerText.includes('Урьдчилан бүртгэсэн кафе')`, 200);
+    const created = (await pageFetch('/api/v1/admin/cafes')).cafes.find(c => c.name === 'Урьдчилан бүртгэсэн кафе');
+    assert.deepEqual([created.status, created.district, created.owner_email ?? null], ['contacting', 'Баянгол', null]);
+    await shot('admin-new-cafe');
+    // Later: the existing owner form on the café page.
+    await fill('#adm-owner-email', 'owner@nomt.mn');
+    await evaluate(`document.querySelector('[data-form="saveOwner"]').requestSubmit()`);
+    for (let i = 0; i < 100 && !(await pageFetch(`/api/v1/admin/cafes/${created.id}`)).cafe.owner; i++) await delay(50);
+    assert.equal((await pageFetch(`/api/v1/admin/cafes/${created.id}`)).cafe.owner.email, 'owner@nomt.mn');
+    await evaluate(`${session}.logout())`);
   });
 
   await check('browser console has no uncaught errors', async () => {

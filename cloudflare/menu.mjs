@@ -2,7 +2,7 @@ import {readMediaUpload,withMediaUpload} from './media-upload.mjs';
 import {createMenuStorage} from './menu-media-storage.mjs';
 import {businessSqlError} from '../shared/business/sql-errors.mjs';
 import {createMenuMedia} from '../shared/business/menu-media.mjs';
-import {mutateMenuMedia,readMenuMedia} from './r2-menu-media.mjs';
+import {menuMediaScope,mutateMenuMedia,readMenuMedia} from './r2-menu-media.mjs';
 import {assertWritable,IMAGE_JSON_LIMIT,ownerScope,r2Enabled} from './r2-media.mjs';
 import {createMenuService} from '../shared/business/menu.mjs';
 import {first,all,batch,fail,id,body,json,session} from './core.mjs';
@@ -22,7 +22,7 @@ export async function menuRoute(req,env,limit,ctx) {
    if(owner==='admin/' && !(user?.role==='admin' && user.is_super_admin)) fail(403,'forbidden','Permission denied');
    if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,!owner);
    if(owner&&['PUT','DELETE'].includes(req.method)) {
-    const scope=await ownerScope(env.DB,cafe,user);
+    const scope=await (owner==='admin/'?ownerScope:menuMediaScope)(env.DB,cafe,user);
     const mutate=async input=>json({item:await mutateMenuMedia(req,env,ctx,menu,cafe,entity,user,scope,input)});
     if(req.method==='PUT') return withMediaUpload(req,async()=>mutate(await readMediaUpload(req,IMAGE_JSON_LIMIT)));
     return mutate(await body(req,2048));

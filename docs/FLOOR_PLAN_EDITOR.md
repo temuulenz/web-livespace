@@ -42,7 +42,9 @@ Existing controls and selectors are unchanged (templates, looks, `data-le-add`, 
 
 ## Saving: what goes where
 
-«Хадгалах» still sends `{ preset, overrides }` to the existing API. The server's `sanitizeLayout` keeps only the classic objects and the counter position; this is unchanged. Free-form items, the counter's size and angle, the room (entrance, windows, corners, VIP) and new looks are kept in a design file:
+«Хадгалах» sends the layout to the existing API (`PUT /api/v1/admin/cafes/:id/visualization`). The server's `sanitizeLayout` now keeps the whole plan: the classic objects with their old rules, plus the room (entrance, windows, corners, VIP), the counter's size and angle, the look and free-form items. The rules are in `js/simulation/layout-sanitize.js`, shared by Node, the Cloudflare Worker and the editor. A layout without these fields is saved exactly as before.
+
+A café drawn from a design file still shows its design (design files take precedence over a saved one-plan layout). To change a design file itself:
 
 1. Arrange the café in the editor and open «Дизайн файл (JSON)» → «JSON гаргах».
 2. Save it as `js/simulation/designs/<name>.js`:
@@ -58,7 +60,26 @@ Existing controls and selectors are unchanged (templates, looks, `data-le-add`, 
 
    Then add it to `designs/index.js`.
 
-The requested server whitelist is in [BACKEND_REQUESTS.md](BACKEND_REQUESTS.md) §4.
+The server whitelist is described in [BACKEND_REQUESTS.md](BACKEND_REQUESTS.md) §4–5.
+
+## Several plans per café
+
+A café can have up to six separate floor plans, for example «1-р давхар · Hall A», «1-р давхар · Hall B» and «2-р давхар · Upstairs». The format and the public page are described in [LIVE_VISUALIZATION.md](LIVE_VISUALIZATION.md#several-floor-plans-per-café).
+
+| File | Role |
+| --- | --- |
+| `js/simulation/layout-sanitize.js` | Shared checks (DOM-free): the multi-plan limits, room, look, counter size, items. |
+| `js/simulation/plans.js` | Pure helpers: `plansOf`, `planLabel`, `toLayout`, `withPlan`, `addPlan`, `removePlan`, `renamePlan`, `movePlan`. |
+| `js/features/admin-dashboard/plan-tabs.js` | `PlanEditor`: the plan bar above `LayoutEditor`, one editor per plan. |
+| `js/features/cafe/plan-tabs.js` | Tabs on the public café page and the owner dashboard. |
+
+In the admin editor:
+
+- «＋ Зураглал нэмэх» asks for a name, a floor (−1…9) and a start: «Хоосон», «Минимал», «Артистик» or «Одоогийнхыг хуулах».
+- With two or more plans, the selected plan can be renamed, moved to another floor, moved left or right within its floor, or deleted. Deleting asks for confirmation, and the last plan cannot be deleted.
+- Each plan has its own editor, so unsaved changes and undo/redo stay with that plan when switching tabs. Other plans have their own draft key (`layout-draft:<café id>~<plan id>`).
+- One «Хадгалах» saves all plans in one request. With one plan the old format is saved, so existing cafés do not change until a second plan is added.
+- «Бүх зураглал (JSON)» exports and imports all plans. It is checked with the same rules as the server.
 
 ## Sunny Day Coffee Shop
 
@@ -81,4 +102,10 @@ The design is matched by café name («Sunny Day», «Sunny Day Coffee», «Sunn
   - unchanged default paths and the server keeping only the classic part
   - design matching and export round trip
   - Sunny Day reachability, seat spacing and the simulation
+- `tests/layout-sanitize.test.mjs` and `tests/plans.test.mjs` (part of `npm test`) cover several plans:
+  - a frozen copy of the old `sanitizeLayout` (`tests/fixtures/visualization-sanitize-v1.mjs`) proves old layouts give the same output
+  - the v2 limits
+  - `plans.js`
+  - save → read on the Node server
+- `tests/browser.mjs`, `tests/e2e.mjs` and `tests/cloudflare.mjs` cover the tabs, the admin flow with three plans, and a v2 save on the Worker.
 - `node tests/floor-editor.mjs` runs a real Chromium/Edge check of the editor: handles, angle snap, undo/redo, panel, counter, conversion, duplicate/grow/delete, zoom/scale, JSON import/export, draft, design list, phone width. Screenshots go to `.artifacts/floor-editor/`. Set `BROWSER_PATH` if Edge is not at its default path.

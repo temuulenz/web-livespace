@@ -3,6 +3,7 @@ import {promotionsRoute} from './promotions.mjs';
 import {databaseReady,readinessPayload} from '../shared/readiness.mjs';
 import {authorizedBatch} from '../shared/business/write-authorization.mjs';
 import {reviewsRoute} from './reviews.mjs';
+import {templatesRoute} from './templates.mjs';
 import {inventoryRoute} from './inventory.mjs';
 import {mediaAdminRoute} from './media-admin.mjs';
 import {historicalCafeMediaRoute} from './historical-cafe-media.mjs';
@@ -26,7 +27,7 @@ import { all, first, run, batch, json, error, fail, body, credentials, hashPassw
 import { cafeView as rawCafeView, liveUpdate, ownerView as rawOwnerView, ownerSafeView, deviceView as rawDeviceView } from './views.mjs';
 import { createSensorHistory } from './history.mjs';
 import { SENSOR_ID } from '../server/lib/telemetry-schema.mjs';
-import { parseHours, SETUP_STATUSES, projectToMap } from '../js/live/levels.js';
+import { parseHours, SETUP_STATUSES, NEW_CAFE_STATUSES, projectToMap } from '../js/live/levels.js';
 export { SensorGateway } from './sensors.mjs';
 
 // Isolate-local limiter supplements Cloudflare's platform protections. It is not
@@ -67,6 +68,8 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  const reviewResponse=await reviewsRoute(req,env,limit);if(reviewResponse)return reviewResponse;
  const inventoryResponse=await inventoryRoute(req,env,limit);if(inventoryResponse)return inventoryResponse;
  const menuResponse=await menuRoute(req,env,limit,ctx);if(menuResponse)return menuResponse;
+ // Floor-plan templates in KV (binding TEMPLATES); without the binding only the built-ins are listed.
+ const templateResponse=await templatesRoute(req,env,limit);if(templateResponse)return templateResponse;
  if(p==='/api/v1/analytics/events' && m==='POST') {
   if(env.LS_ANALYTICS_ENABLED!=='1'||!env.ANALYTICS)fail(404,'not_found','Analytics collection disabled');
   limit('analytics:'+(req.headers.get('cf-connecting-ip')||'local'),20,60000);
@@ -191,6 +194,8 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   }
   if(p==='/api/v1/admin/applications' && m==='GET')return json({applications:(await all(db,`SELECT a.id,a.cafe_id,a.created_at,a.form,a.owner_id IS NOT NULL has_owner,c.status,c.name,u.email owner_email,(SELECT COUNT(*) FROM application_photos p WHERE p.application_id=a.id) photo_count FROM applications a JOIN cafes c ON c.id=a.cafe_id LEFT JOIN users u ON u.id=a.owner_id ORDER BY a.created_at DESC`)).map(r=>({...r,has_owner:!!r.has_owner,form:parse(r.form,{})}))});
   if(p==='/api/v1/admin/cafes' && m==='GET')return json({cafes:await all(db,`SELECT c.*,u.email owner_email,(SELECT COUNT(*) FROM devices d WHERE d.cafe_id=c.id AND d.revoked_at IS NULL) device_count,(SELECT MAX(ts) FROM measurements m WHERE m.cafe_id=c.id) last_measurement_at,(SELECT id FROM applications a WHERE a.cafe_id=c.id LIMIT 1) application_id,json_extract(c.visualization,'$.status') visualization_status FROM cafes c LEFT JOIN users u ON u.id=c.owner_id ORDER BY sort_order,created_at`)});
+  // Register a café from the admin dashboard: the same rules and response as server/routes/admin.mjs.
+  if(p==='/api/v1/admin/cafes' && m==='POST'){limit(`cafe-create:${user.id}:${req.headers.get('cf-connecting-ip')}`,30,60000);const {owner_email:ownerEmail=null,status='contacting',...fields}=await body(req);if(typeof fields.name!=='string' || !fields.name.trim())fail(422,'validation_failed','Кафены нэр оруулна уу',{name:'заавал'});if(!NEW_CAFE_STATUSES.includes(status))fail(400,'bad_request','Invalid status');const x=cleanCafe(fields);if(x.lat!=null && x.lng!=null && x.map_x===undefined && x.map_y===undefined){const position=projectToMap(x.lat,x.lng);x.map_x=position.x;x.map_y=position.y;}const cafeId=id('cafe'),t=now(),row={...x,id:cafeId,status,created_at:t,updated_at:t};await secureBatch([[`INSERT INTO cafes(${Object.keys(row).join(',')}) VALUES(${Object.keys(row).map(()=>'?').join(',')})`,...Object.values(row)],['INSERT INTO status_history(cafe_id,from_status,to_status,note,actor_id,at) VALUES(?,NULL,?,?,?,?)',cafeId,status,'Админ бүртгэсэн',user.id,t]]);let owner=null,ownerError=null;if(typeof ownerEmail==='string' && ownerEmail.trim()){try{owner=(await cafeOwnership.setOwner(user,cafeId,{email:ownerEmail.trim()})).owner;}catch(e){ownerError=e.message;}}return json({cafe:{id:cafeId,name:row.name,status},owner,owner_error:ownerError},201);}
   a=routeId(p,/^\/api\/v1\/admin\/cafes\/([^/]+)(?:\/(status|visualization|owner))?$/);
   if(a) {
    const row=await first(db,'SELECT * FROM cafes WHERE id=?',a[0]);if(!row)fail(404,'not_found','Cafe not found');

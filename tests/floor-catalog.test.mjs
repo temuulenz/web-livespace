@@ -119,9 +119,15 @@ test('the default counter and layouts without items take the original code paths
   plain.destroy();
 });
 
-test('the server keeps only the classic part of an exported layout', () => {
+test('the server keeps the classic part unchanged and now also the counter size, look and items', () => {
   const exported = { preset: 'minimal', overrides: { counter: { x: 204, y: 24, w: 176, h: 190, rot: 15 }, plants: [[100, 100, 10]] }, items: [{ type: 'table', x: 1, y: 1 }], look: { name: 'x' } };
-  assert.deepEqual(sanitizeLayout(exported), { preset: 'minimal', overrides: { plants: [[100, 100, 10]], counter: { x: 204, y: 24 } } });
+  const saved = sanitizeLayout(exported);
+  // The classic fields keep their rules (layout-sanitize.js adds the rest, see docs/BACKEND_REQUESTS.md §4).
+  assert.deepEqual({ preset: saved.preset, overrides: { plants: saved.overrides.plants, counter: { x: saved.overrides.counter.x, y: saved.overrides.counter.y } } }, { preset: 'minimal', overrides: { plants: [[100, 100, 10]], counter: { x: 204, y: 24 } } });
+  assert.deepEqual(saved.overrides.counter, { x: 204, y: 24, w: 176, h: 190, rot: 15 });
+  assert.deepEqual(saved.look, { name: 'x' });
+  assert.deepEqual(saved.items, C.sanitizeItems(exported.items));
+  assert.deepEqual(sanitizeLayout({ preset: 'minimal', overrides: { plants: [[100, 100, 10]] } }), { preset: 'minimal', overrides: { plants: [[100, 100, 10]] } }, 'a classic layout is saved exactly as before');
 });
 
 test('design files: a café is matched by id or name, and a design survives an export round trip', () => {
@@ -144,7 +150,8 @@ test('design files: a café is matched by id or name, and a design survives an e
 test('Sunny Day: two rooms behind a glass partition, a children\'s corner, and every seat reachable', () => {
   const sim = build(undefined, { id: 'sunny', name: 'Sunny Day Coffee Shop', occ: 0 });
   const types = sim.L.items.map(o => o.type);
-  for (const t of ['wall', 'kids-mat', 'kids-table', 'kids-books', 'toys', 'mural', 'panel', 'bar', 'bench', 'stairs', 'display']) assert.ok(types.includes(t), t);
+  // The bench and stairs were removed from the design file on purpose (commit 3f3a2a4).
+  for (const t of ['wall', 'kids-mat', 'kids-table', 'kids-books', 'toys', 'mural', 'panel', 'bar', 'display']) assert.ok(types.includes(t), t);
   const glass = sim.L.items.find(o => o.type === 'wall');
   assert.equal(glass.material, 'glass'); assert.equal(glass.color, '#4E8B3A'); assert.ok(glass.gapw >= 60);
   assert.deepEqual(sim.L.items.filter(o => o.type === 'mural').map(o => o.style).sort(), ['books', 'drawings']);
