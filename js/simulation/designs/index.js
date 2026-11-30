@@ -9,9 +9,9 @@
  * A café listed in `cafes` is drawn from its design everywhere: the public page, the owner
  * dashboard and the admin editor.
  */
-import sunnyDay from './sunny-day.js';
-
-const DESIGNS = Object.fromEntries([sunnyDay].map(design => [design.id, design]));
+import etugen from './etugen.js';   
+import sunnyDay from './sunny-day.js'
+const DESIGNS = Object.fromEntries([sunnyDay, etugen].map(design => [design.id, design]));
 
 const normalize = name => String(name || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 const designOf = id => typeof id === 'string' && Object.hasOwn(DESIGNS, id) ? DESIGNS[id] : null;
