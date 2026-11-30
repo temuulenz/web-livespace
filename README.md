@@ -1,116 +1,196 @@
-LiveSpace helps people in Ulaanbaatar find a café by seeing its free seats, noise and Wi-Fi before they go. The front end uses HTML, CSS, native JavaScript modules, canvas and Web Audio, plus our own small framework (`framework/`, see [docs/FRAMEWORK.md](docs/FRAMEWORK.md)). The optional backend uses plain Node.js, built-in SQLite and the lightweight `ws` package for edge sensors. The frontend has no package dependencies or build step.
+<div align="center">
+  <a href="https://livecafe.space/"><img src="logo.webp" width="88" alt="LiveSpace logo"></a>
+  <h1>LiveSpace</h1>
+  <p>Find a café in Ulaanbaatar by location, atmosphere, and available live measurements.</p>
+  <p>
+    <a href="https://github.com/temuulenz/web-livespace/actions/workflows/backend-verification.yml"><img src="https://github.com/temuulenz/web-livespace/actions/workflows/backend-verification.yml/badge.svg?branch=main" alt="Manual backend verification"></a>
+    <a href="https://github.com/temuulenz/web-livespace/commits/main/"><img src="https://img.shields.io/github/last-commit/temuulenz/web-livespace/main?label=last%20commit" alt="Last commit on main"></a>
+  </p>
+  <p><strong><a href="https://livecafe.space/">Open the live demo</a></strong></p>
+  <p>
+    <a href="#overview">Overview</a> · <a href="#architecture">Architecture</a> ·
+    <a href="#development">Development</a> · <a href="#deployment">Deployment</a> ·
+    <a href="#progress-and-roadmap">Roadmap</a> · <a href="#security-and-privacy">Security</a>
+  </p>
+</div>
 
-## Run
+## Overview
 
-**Full platform** (accounts, favourites, partner applications, owner and admin dashboards, live sensor data). Requires Node 22.13+.
+LiveSpace combines a café directory with sensor-backed views and tools for café operators. It runs as a static demo, a local Node.js application, or a Cloudflare Worker.
 
-```powershell
-npm.cmd ci
-npm.cmd run create-admin -- you@example.com "a long password"
-npm.cmd start
+| Who | What they can do |
+| --- | --- |
+| Visitors | Browse the map and café pages, filter by purpose and available conditions, explore floor plans, and view published menus and promotions. Signed-in users can save favourites. |
+| Café owners | Manage café details, menus, and inventory, respond to reviews, and view authorized sensor diagnostics and history for their cafés. |
+| Administrators | Register cafés, manage onboarding and owner assignments, edit floor plans, provision sensor devices, and moderate reviews. |
+
+The map uses MapLibre and OpenFreeMap tiles with OpenStreetMap attribution. It falls back to an illustrated SVG map when the interactive map is unavailable. Demo and simulated observations are labelled. Live views show freshness and leave unmeasured values unknown. [Live visualization](docs/LIVE_VISUALIZATION.md)
+
+## Architecture
+
+The browser uses native JavaScript modules, HTML, CSS, Canvas, and the repository's small framework. It runs without a frontend build step. The local server uses Node's built-in HTTP and SQLite with `ws` for sensor WebSockets. [Application architecture](docs/ARCHITECTURE.md) · [Frontend framework](docs/FRAMEWORK.md)
+
+```mermaid
+flowchart LR
+    B["Browser"] --> S["Static demo"]
+    B -->|Local API and SSE| N["Node.js server"]
+    N --> L[("SQLite and local media")]
+    B -->|Hosted API and WebSockets| W["Cloudflare Worker"]
+    W --> A["AppBackend Durable Object"]
+    W --> R["Café BrowserRoom Durable Objects"]
+    A --> D[("D1")]
+    R --> D
+    A -->|Authorized media| O[("Private R2")]
+    A -->|Image transforms| I["Cloudflare Images"]
 ```
 
-Open `http://127.0.0.1:8080/`. The 12 demo cafés are seeded on first start and labelled as demo data. Configuration and deployment are covered in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); the sensor JSON format and real-time updates in [docs/SENSOR_API.md](docs/SENSOR_API.md).
+<details>
+<summary><strong>Cloudflare bindings and rollout status</strong></summary>
 
-**Android sensors (Phases A–D):** `/ws/sensors` reuses registered device bearer tokens and cafe assignments, durably stores telemetry, and publishes through the existing SSE hub. Read the [protocol](docs/SENSOR_PROTOCOL.md), [backend/Android settings and file inventory](docs/SENSOR_BACKEND.md), and [test results](docs/SENSOR_TESTING.md). People counts do not create seat positions or available seats; uncalibrated dBFS is not treated as SPL. Cafe cards/details and owner/admin dashboards show live people/noise/source/status/time, authorized diagnostics, and 5/15/60-minute history. Follow the [university demonstration runbook](docs/SENSOR_DEMO.md), including direct Wi-Fi setup. Advanced forecasting remains out of scope.
+| Service | Implementation and deployment status |
+| --- | --- |
+| Workers and Static Assets | The `livespace` Worker routes API requests and WebSocket upgrades. Static Assets serve the public frontend. |
+| D1 | Stores accounts, sessions, cafés, devices, measurements, replay receipts, and media references. Schema changes use ordered SQL migrations. |
+| Durable Objects | `AppBackend` handles application requests. `SensorGateway` handles device sessions and ingestion. `BrowserRoom` provides café-scoped snapshots and updates with polling fallback. |
+| R2 and Images | Phase 12 uses private `MEDIA_BUCKET` storage and the `IMAGES` binding. New uploads produce WebP images and thumbnails. D1 tracks references and quotas. Existing media URLs were preserved through cutover and legacy binary cleanup. |
+| KV floor-plan templates | Implemented with `TEMPLATES` in local Worker development. The Node server uses a local JSON file. Production has no `TEMPLATES` binding. With the template routes deployed and no binding, the Worker lists built-ins and returns 503 for template writes. |
+| KV public profile cache | The optional `PUBLIC_CACHE` path is implemented. The production configuration leaves `LS_KV_PUBLIC_ENABLED=0`. |
+| Analytics Durable Object | `AnalyticsAggregator` implements deduplication and summary aggregation. Collection remains disabled by the production configuration with `LS_ANALYTICS_ENABLED=0`. |
 
-Register a simulator device in `#admin`, set its one-time token in `LS_SENSOR_TOKEN`, and use the actual assigned cafe ID:
+[R2 media runbook](docs/R2_MEDIA_RUNBOOK.md) · [Browser realtime](docs/REALTIME_ARCHITECTURE.md) · [Analytics design](docs/ANALYTICS_ARCHITECTURE.md) · [Floor-plan templates](docs/LIVE_VISUALIZATION.md#floor-plan-templates)
+
+</details>
+
+<details>
+<summary><strong>Android sensors and real-time telemetry</strong></summary>
+
+The Android-compatible v1 contract uses `/ws/sensors`, registered device bearer tokens, and café assignments. Production uses WSS with normal certificate verification. The client should keep a durable outbox and retry the same message ID and envelope after reconnecting.
+
+```mermaid
+sequenceDiagram
+    participant A as Android client or simulator
+    participant G as Sensor gateway
+    participant D as SQLite or D1
+    participant V as Browser update channel
+    A->>G: Connect with registered device bearer token
+    G->>D: Validate device and café assignment
+    A->>G: Send v1 telemetry with stable message ID
+    G->>D: Validate and commit reading and replay receipt
+    D-->>G: Commit succeeds
+    G-->>A: Accepted ACK
+    G-->>V: Publish sanitized update after commit
+    Note over A,G: Replay of a committed message returns a duplicate ACK
+    Note over V: Node uses SSE. Cloudflare uses café rooms and polling.
+```
+
+Heartbeats confirm transport liveness. Observation timestamps determine freshness. Readings feed café views, authorized diagnostics, and 5-, 15-, and 60-minute history. A people count does not infer free seats or seat positions. Uncalibrated dBFS stays separate from SPL.
+
+The backend contract and simulator are verified. Physical Android capture, calibration, coverage, and endurance still require validation.
+
+[Wire protocol](docs/SENSOR_PROTOCOL.md) · [Sensor backend](docs/SENSOR_BACKEND.md) · [Demo setup](docs/SENSOR_DEMO.md) · [Test evidence](docs/SENSOR_TESTING.md)
+
+</details>
+
+## Development
+
+**Full local application** · Node.js 22.13 or newer
 
 ```bash
-npm run sensor:simulate -- --device LS-SIM-001 --location ACTUAL-CAFE-ID --people 8 --noise=-37.1
-npm run sensor:simulate -- --device LS-SIM-001 --location ACTUAL-CAFE-ID --mode manual
+npm ci
+npm run create-admin -- dev@example.invalid "replace-with-a-local-password"
+npm start
 ```
 
-Default simulator interval: 15 seconds; use `--interval 5000` for short demonstrations. Client protocol heartbeat: 30 seconds. Simulator data is explicitly tagged simulated, and the tool refuses real registrations. See the backend guide for duplicates/invalid messages/network failures and private-LAN phone access.
+Open [localhost:8080](http://127.0.0.1:8080/) and use `#admin` for the dashboard. The server seeds demo cafés on first run. Use disposable local data for tests. [Local architecture and configuration](docs/ARCHITECTURE.md)
 
-**Static demo** (as before; no backend features):
+<details>
+<summary><strong>Static demo, local Worker, and verification commands</strong></summary>
 
-```powershell
+Serve the static demo over HTTP so native module imports work. It uses bundled café data.
+
+```bash
 python -m http.server 8000 --bind 127.0.0.1
 ```
 
-The site detects that no server is present and behaves like the original prototype. Native modules require HTTP serving rather than opening `index.html` directly. The original hash URLs (`#home`, `#explore`, `#cafes`, `#cafe-A`, `#about`, `#partner`, `#staff`) are unchanged. New routes are `#account`, `#owner` and `#admin`.
+The standard local Worker command keeps R2 delivery disabled. Use `wrangler.dev.jsonc` with Wrangler's local mode for the development `TEMPLATES` binding.
 
-## Map source
-
-The `#explore` map is a real map of Ulaanbaatar. It uses [MapLibre GL JS](https://maplibre.org/) 4.7.1 (pinned with an integrity hash, loaded from unpkg only on that page; ~210 KB gzipped) and free vector tiles from [OpenFreeMap](https://openfreemap.org/), which are built from OpenStreetMap data. No API key is needed.
-
-- **Look:** `js/map-style.js` copies the drawn map's palette.
-- **Markers, preview card, filters and mobile sheet:** unchanged.
-- **«Та энд»:** appears only after the visitor taps «Миний байршил». The location stays in the browser and is never sent to the server.
-- **Directions:** «Чиглэл авах» opens Google Maps. It is disabled for demo cafés, whose points are fictional and labelled ДЕМО.
-- **Fallback:** if the library, the tiles or WebGL fail, the site automatically shows the original drawn SVG map. The homepage links to the map through a compact discovery strip.
-
-To switch tile providers, change `tiles` and `glyphs` in `js/map-config.js` to another OpenMapTiles-schema source. Then add its host to the Content-Security-Policy in `server/lib/http.mjs` and `cloudflare/security.mjs`. OpenFreeMap has no published usage limits but is a donation-funded public service, so use your own tile server or a paid provider for heavy traffic. The «© OpenStreetMap contributors» attribution must stay visible.
-
-## Code map
-
-| Responsibility | Files |
-| --- | --- |
-| App start-up, routing, original page templates, delegated UI events | `app.js` |
-| Framework: components, rendering, store, router, API, live channel, session | `framework/` |
-| Café records and the data boundary (server records merge into the same objects) | `js/cafes.js`, `js/services/platform.js` |
-| Measurement → levels, opening hours, map projection, setup workflow (shared with the server) | `js/live/levels.js` |
-| Demo / live / test / outdated labels | `js/live/freshness.js` |
-| Café display calculations | `js/cafe-metrics.js` |
-| Preferences, filters and favourites | `js/state.js`, `js/storage.js` |
-| SVG artwork and atmosphere components | `js/icons.js`, `js/components/atmosphere.js` |
-| Map rendering and interaction | `js/map.js` (drawn SVG + fallback), `js/map-gl.js` (real map), `js/map-style.js`, `js/map-config.js` |
-| Café simulation (`FloorPlan`) and per-café interior layouts | `js/simulation/floor-plan.js`, `js/simulation/layouts.js` |
-| Web Audio | `js/audio.js` |
-| Route-owned timers, number animations, modals, toasts | `js/lifecycle.js`, `js/animations.js`, `js/components/feedback.js` |
-| Login window, account, partner form, owner and admin dashboards | `js/features/*` |
-| Backend: HTTP, SQLite, auth, SSE, routes, services | `server/` |
-| Reference device client for the ingestion API | `tools/device-client.mjs` |
-
-The stylesheets must stay in this order: `styles.css`, `styles/pages.css`, `styles/responsive.css`, `styles/refinements.css`, then `styles/livespace.css`. The first four are the original design and are byte-identical (a test checks this). The existing enhancement stylesheet is followed by shared platform tokens and homepage styles in `styles/platform.css` and `styles/discovery.css`.
-
-## Tests
-
-```powershell
-npm.cmd test              # Node: engine fidelity, layouts, framework, server API, schema, storage, CSS
-npm.cmd run test:sensors  # WebSocket auth, SQLite, SSE, simulator, replay and failures
-npm.cmd run test:browser  # browser regression checks of the original site (static mode)
-npm.cmd run test:e2e      # real server + browser: guest, user, owner, admin, live sensor data
-npm.cmd run test:visual   # screenshots into .artifacts/
+```bash
+npm run cf:migrate
+npm run cf:dev
 ```
 
-- **Browser.** Browser checks use a disposable headless Chromium profile and default to Microsoft Edge's Windows installation. Set `BROWSER_PATH` to use another Chromium executable, and `$env:BROWSER_NO_SANDBOX = '1'` in restricted environments.
-- **Simulation fixtures.** These were captured from the original monolith at commit `f7f64a7`. They are still checked against the original interior (`legacy` layout, with the kitchen), proving the engine's behaviour is unchanged. Don't regenerate them from the current implementation.
-- **Visual baseline.** `.artifacts/before` holds screenshots of the original for comparison. The homepage, map colour and café page differ on purpose.
+| Check | Command |
+| --- | --- |
+| Node and shared code | `npm test` |
+| Sensor protocol and history | `npm run test:sensors` |
+| Cloudflare integration with disposable local storage | `npm run test:cloudflare` |
+| Static frontend in Chromium | `npm run test:browser` |
+| Full local application in Chromium | `npm run test:e2e` |
 
-The 2026-10 refactor audit is in [REFACTOR_REPORT.md](REFACTOR_REPORT.md).
+Set `BROWSER_PATH` to an installed Chromium executable if required. Browser checks use disposable profiles. [Cloudflare testing guide](docs/CLOUDFLARE_TESTING.md)
 
-## Cloudflare production backend
+To generate simulated readings, register a simulator in `#admin`, supply its token through `LS_SENSOR_TOKEN`, and substitute its assigned device and café IDs.
 
-The backend is deployed at **https://livespace.temuulenbayarjargal.workers.dev** on Workers Free, with D1 and SQLite Durable Objects. The separate implementation preserves the local Node fallback. See [deployment commands and rollout gates](docs/CLOUDFLARE_DEPLOYMENT.md), [local verification](docs/CLOUDFLARE_TESTING.md), and [Phase E checkpoint](docs/PHASE_E_PROGRESS.md). The existing production Worker is named `livespace`. Production verification passed, including authenticated WSS and browser polling. The approved client-originated heartbeat, measured Free-plan budgets, secure device-token path and recovery command are documented there. GitHub main-branch automatic builds remain enabled; no Git operations were performed.
+```bash
+npm run sensor:simulate -- --device LS-SIM-001 --location ACTUAL-CAFE-ID --people 8 --noise=-37.1
+```
 
-## Floor-plan templates (Cloudflare KV)
+</details>
 
-Admins manage floor-plan templates in «Загварын сан» (admin → Загварын сан). The built-in «Минимал» and «Артистик» in `js/simulation/layouts.js` are always available, so the site works when KV is empty, slow or missing. See [templates](docs/LIVE_VISUALIZATION.md#floor-plan-templates).
+<details>
+<summary><strong>Repository guide</strong></summary>
 
-- **Local Node server (`npm start`)**: templates are stored in `data/templates.json` (or `$LS_DATA_DIR/templates.json`). No Cloudflare is needed.
-- **Local Worker (`wrangler.dev.jsonc`)**: local development and tests only. It uses the developer account and the existing `TEMPLATES` namespace. With `--local`, D1, Durable Objects and KV all live under `.wrangler/`, and nothing remote is touched:
+| Area | Entry points |
+| --- | --- |
+| Browser application | [app.js](app.js), [framework/](framework/), [features](js/features/), [styles](styles/) |
+| Floor plans and sensor projections | [Simulation](js/simulation/), [live views](js/live/) |
+| Local API and database | [Server assembly](server/app.mjs), [SQLite migrations](server/lib/db.mjs) |
+| Hosted API and database | [Worker](cloudflare/worker.mjs), [D1 migrations](cloudflare/migrations/), [Wrangler config](wrangler.jsonc) |
+| API contracts | [OpenAPI](docs/openapi.yaml), [sensor API](docs/SENSOR_API.md), [business API](docs/PHASE11_API_CONTRACT.md) |
 
-  ```sh
-  npx wrangler d1 migrations apply livespace --local --config wrangler.dev.jsonc
-  npx wrangler d1 execute livespace --local --config wrangler.dev.jsonc --file cloudflare/seed.sql
-  node scripts/seed-templates.mjs --local
-  npx wrangler dev --local --config wrangler.dev.jsonc
-  ```
+</details>
 
-  Never use `wrangler.dev.jsonc` with `--remote` for D1, and never deploy with it.
-- **Production (`wrangler.jsonc`)**: there is no `TEMPLATES` binding yet. Until there is, the Worker lists only the built-ins, and template writes answer 503. To enable it, the owner of the production account creates the namespace there:
+## Deployment
 
-  ```sh
-  npx wrangler kv namespace create TEMPLATES
-  ```
+Start with a dry-run against the repository defaults.
 
-  Then add the namespace's own id to `wrangler.jsonc`:
+```bash
+npm run cf:check
+```
 
-  ```jsonc
-  "kv_namespaces": [{ "binding": "TEMPLATES", "id": "<id from that account>" }]
-  ```
+For an approved rollout, run `npx wrangler deploy` from the repository root. The default [Wrangler config](wrangler.jsonc) sets `LS_R2_MEDIA_ENABLED=1` and `LS_MEDIA_MAINTENANCE=0` and binds private R2, Images, D1, and the Durable Object classes.
 
-  Do not reuse the development namespace id. Then seed the built-ins with `node scripts/seed-templates.mjs --remote --config wrangler.jsonc`.
-- **Seeding is idempotent.** It writes only `template:minimal` and `template:artistic`, which are reserved ids, so admin-made templates are never overwritten. `node scripts/seed-templates.mjs` without flags seeds the local Node file.
+> **Production safety**
+>
+> Record the active version and an approved R2-aware rollback version. Verify the D1 backup and review pending migrations before applying changes. Keep R2 reads available during recovery because the legacy D1 image payloads were removed. Keep development bindings out of production. Review the effective build settings before enabling automatic deployments. Remote migrations and namespace creation require separate approval.
+
+After rollout, verify readiness, public and authorized private image delivery, upload and cleanup with disposable media, and browser and sensor WebSockets. [Deployment and recovery](docs/CLOUDFLARE_DEPLOYMENT.md) · [Phase 12 operations](docs/R2_MEDIA_RUNBOOK.md)
+
+## Progress and roadmap
+
+| Delivered milestone | Scope |
+| --- | --- |
+| Sensor phases A–D | Authenticated ingestion, simulator, live browser projections, authorized diagnostics, and historical aggregation. |
+| Phase E | Cloudflare backend and verified hosted sensor transport. |
+| Phase 7.2 infrastructure | Café-scoped browser rooms and optional profile caching and analytics paths. The latter two remain disabled in production. |
+| Phase 11A–D | Menus, inventory, ratings and reviews, and promotions. |
+| Phase 12 | Private R2 delivery, Images optimization, verified legacy copy, controlled upload reopening, and legacy D1 binary cleanup. |
+
+**Remaining work**
+
+- Validate physical Android capture, calibration, reconnect and outbox behavior, and device endurance.
+- Provision a production `TEMPLATES` namespace after approval if custom template management is needed there.
+- Measure sustained combined sensor, business, and media workloads before claiming production capacity.
+- Advanced forecasting remains unimplemented. Any future model needs eligible real observations and quality validation.
+
+[Sensor deployment checkpoint](docs/PHASE_E_PROGRESS.md) · [Business feature progress](docs/PHASE11_PROGRESS.md) · [Media operations](docs/R2_MEDIA_RUNBOOK.md)
+
+## Security and privacy
+
+- Passwords use scrypt. Browser authentication uses HttpOnly sessions. Sensitive writes recheck role, session, and applicable café ownership.
+- Device tokens are stored as hashes and rechecked on established sensor connections. Keep bearer tokens and backup exports out of Git.
+- Private photos are served through authorized application routes. R2 is private, and the application validates uploads and strips EXIF and XMP from new WebP outputs.
+- The sensor protocol excludes raw recordings, facial recognition, and identity tracking. Public views omit private diagnostics and credentials.
+- Browser location is requested when visitors select the map location control and stays in the browser.
+
+[Access control](docs/SUPER_ADMIN.md) · [Sensor protocol](docs/SENSOR_PROTOCOL.md) · [Media validation and permissions](docs/R2_MEDIA_RUNBOOK.md)
