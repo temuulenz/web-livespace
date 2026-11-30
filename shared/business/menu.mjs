@@ -2,6 +2,7 @@ import {authorizedBatch} from './write-authorization.mjs';
 import {businessSqlError} from './sql-errors.mjs';
 import {parseMenuCsv,previewHash} from './menu-csv.mjs';
 // Runtime-neutral service. Adapters supply prepared SQL and atomic batch writes.
+const publicCacheLimit=128;
 const types = {
  categories: { table:'menu_categories', fields:['name','description','display_order','published'], required:['name'] },
  products: { table:'menu_items', fields:['category_id','name','description','base_price','discounted_price','featured','published','archived','display_order'], required:['category_id','name','base_price'] },
@@ -10,7 +11,10 @@ const types = {
 export function createMenuService({sql:storage,fail,id,clock=()=>new Date().toISOString()}) {
  const sql={...storage,batch:async entries=>{try{return await storage.batch(entries);}catch(e){businessSqlError(e,fail);}}};
  // The café's owner or an administrator maintains the menu (scope 'manage').
- const commit=(cafe,user,entries)=>authorizedBatch(sql,fail,user,cafe,'manage',entries);
+ async function commit(cafe,user,entries) {
+  await authorizedBatch(sql,fail,user,cafe,'manage',entries);
+  service.invalidate(cafe);
+ }
  const invalid=message=>fail(422,'validation_failed',message);
  async function cafe(cafeId,user,publicOnly=false) {
   if(!publicOnly){if(!user)fail(401,'unauthorized','Sign in required');if(!['owner','admin'].includes(user.role))fail(403,'forbidden','Owner role required');}
@@ -106,34 +110,54 @@ export function createMenuService({sql:storage,fail,id,clock=()=>new Date().toIS
    entries.push(['INSERT INTO business_audit(id,cafe_id,actor_id,action,entity_id,at) VALUES(?,?,?,?,?,?)','import:'+preview_id,cafeId,user.id,'products.import',preview_id,clock()]);
    await commit(cafeId,user,entries);return {imported:rows.length,duplicate:false};
   },
+  invalidate(cafeId) {
+   for(const entries of [cache,pending]){
+    for(const [key,entry] of entries)if(entry.cafeId===cafeId)entries.delete(key);
+   }
+  },
   async publicMenu(cafeId,query={}) {
-   await cafe(cafeId,null,true);const limit=integer(query.limit,50,1,100),offset=integer(query.offset,0,0,10000);
+   await cafe(cafeId,null,true);
+   const limit=integer(query.limit,50,1,100),offset=integer(query.offset,0,0,10000);
    if(query.q!==undefined&&(typeof query.q!=='string'||query.q.length>120))invalid('Invalid search');
-   const conditions=['p.cafe_id=?','p.published=1','p.archived=0','c.published=1'],args=[cafeId];
-   if(query.category_id){conditions.push('p.category_id=?');args.push(query.category_id);}
-   if(query.product_id){conditions.push('p.id=?');args.push(query.product_id);}
-   if(query.featured!==undefined){if(!['true','false'].includes(query.featured))invalid('Invalid featured');conditions.push('p.featured=?');args.push(Number(query.featured==='true'));}
-   if(query.q){conditions.push('instr(lower(p.name),lower(?))>0');args.push(query.q);}
-   const products=await sql.all(`SELECT p.* FROM menu_items p JOIN menu_categories c ON c.id=p.category_id AND c.cafe_id=p.cafe_id WHERE ${conditions.join(' AND ')} ORDER BY p.display_order,p.id LIMIT ? OFFSET ?`,...args,limit+1,offset);
-   const page=products.slice(0,limit),ids=page.map(p=>p.id);
-   const variants=ids.length?await sql.all(`SELECT * FROM menu_item_variants WHERE cafe_id=? AND active=1 AND product_id IN(SELECT value FROM json_each(?)) ORDER BY display_order,id`,cafeId,JSON.stringify(ids)):[];
-   const categories=await sql.all('SELECT * FROM menu_categories WHERE cafe_id=? AND published=1 ORDER BY display_order,id LIMIT 100',cafeId);
-   return {cafe_id:cafeId,menu_url:`/api/v1/cafes/${encodeURIComponent(cafeId)}/menu`,categories,products:page.map(p=>({...p,variants:variants.filter(v=>v.product_id===p.id)})),pagination:{limit,offset,has_more:products.length>limit}};
+   if(query.featured!==undefined&&!['true','false'].includes(query.featured))invalid('Invalid featured');
+   const category=query.category_id||null,product=query.product_id||null,search=query.q||null;
+   const featured=query.featured===undefined?null:Number(query.featured==='true');
+   const key=JSON.stringify([cafeId,limit,offset,category,product,featured,search]);
+   const saved=cache.get(key);
+   if(saved&&saved.until>Date.now())return structuredClone(saved.value);
+   if(saved)cache.delete(key);
+   const filling=pending.get(key);
+   if(filling)return structuredClone(await filling.promise);
+
+   const filters={limit,offset,category,product,featured,search};
+   if(pending.size>=publicCacheLimit)return loadPublicMenu(cafeId,filters);
+   const entry={cafeId,promise:loadPublicMenu(cafeId,filters)};
+   pending.set(key,entry);
+   try {
+    const value=await entry.promise;
+    // A mutation detaches old fills so they cannot overwrite a newer cache entry.
+    if(pending.get(key)===entry){
+     if(cache.size>=publicCacheLimit)cache.delete(cache.keys().next().value);
+     cache.set(key,{cafeId,until:Date.now()+5000,value:structuredClone(value)});
+    }
+    return value;
+   } finally {
+    if(pending.get(key)===entry)pending.delete(key);
+   }
   }
  };
- const cache=new Map();let generation=0;
- service.invalidate=cafeId=>{generation++;for(const [key,entry] of cache)if(entry.cafeId===cafeId)cache.delete(key);};
- const publicMenu=service.publicMenu.bind(service);
- service.publicMenu=async(cafeId,query={})=>{
-  await cafe(cafeId,null,true);
-  const key=JSON.stringify([cafeId,query]),saved=cache.get(key);
-  if(saved&&saved.until>Date.now())return structuredClone(saved.value);
-  const started=generation,value=await publicMenu(cafeId,query);
-  if(started===generation){if(cache.size>=128)cache.delete(cache.keys().next().value);cache.set(key,{cafeId,until:Date.now()+5000,value:structuredClone(value)});}
-  return value;
- };
- for(const method of ['create','update','remove','bulk','importCsv']){
-  const original=service[method];service[method]=async function(cafeId,...args){const value=await original.call(service,cafeId,...args);if(method!=='importCsv'||args[2]===true){generation++;for(const [key,entry] of cache)if(entry.cafeId===cafeId)cache.delete(key);}return value;};
+ const cache=new Map(),pending=new Map();
+ async function loadPublicMenu(cafeId,{limit,offset,category,product,featured,search}) {
+  const conditions=['p.cafe_id=?','p.published=1','p.archived=0','c.published=1'],args=[cafeId];
+  if(category){conditions.push('p.category_id=?');args.push(category);}
+  if(product){conditions.push('p.id=?');args.push(product);}
+  if(featured!==null){conditions.push('p.featured=?');args.push(featured);}
+  if(search){conditions.push('instr(lower(p.name),lower(?))>0');args.push(search);}
+  const products=await sql.all(`SELECT p.* FROM menu_items p JOIN menu_categories c ON c.id=p.category_id AND c.cafe_id=p.cafe_id WHERE ${conditions.join(' AND ')} ORDER BY p.display_order,p.id LIMIT ? OFFSET ?`,...args,limit+1,offset);
+  const page=products.slice(0,limit),ids=page.map(p=>p.id);
+  const variants=ids.length?await sql.all(`SELECT * FROM menu_item_variants WHERE cafe_id=? AND active=1 AND product_id IN(SELECT value FROM json_each(?)) ORDER BY display_order,id`,cafeId,JSON.stringify(ids)):[];
+  const categories=await sql.all('SELECT * FROM menu_categories WHERE cafe_id=? AND published=1 ORDER BY display_order,id LIMIT 100',cafeId);
+  return {cafe_id:cafeId,menu_url:`/api/v1/cafes/${encodeURIComponent(cafeId)}/menu`,categories,products:page.map(p=>({...p,variants:variants.filter(v=>v.product_id===p.id)})),pagination:{limit,offset,has_more:products.length>limit}};
  }
  return service;
  function integer(raw,fallback,min,max){if(raw===undefined)return fallback;if(!/^\d+$/.test(String(raw))||!Number.isSafeInteger(Number(raw))||Number(raw)<min||Number(raw)>max)invalid('Invalid pagination');return Number(raw);}

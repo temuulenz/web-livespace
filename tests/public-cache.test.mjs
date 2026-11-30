@@ -26,3 +26,39 @@ test('concurrent invalidations advance distinct durable epochs and KV writes res
  await Promise.all([cache.invalidate('a'),cache.invalidate('a')]);assert.equal(await cache.epoch('a'),2);
  await Promise.all(Array.from({length:405},(_,i)=>cache.get('c'+i,async()=>({id:'c'+i,name:'Cafe'}))));assert.equal(cache.metrics.kvWrites,400);assert.equal(f.data.size,400);
 });
+test('disabled KV uses only local memory, coalesces fills and expires at 60 seconds',async()=>{
+ let now=0,loads=0;
+ const unexpected=()=>assert.fail('Disabled KV must not access DO storage or KV');
+ const cache=new PublicProfileCache({
+  enabled:false,clock:()=>now,storage:{get:unexpected,put:unexpected},kv:{get:unexpected,put:unexpected}
+ });
+ const load=async()=>{loads++;return {id:'a',hours:'09:00-18:00',owner_id:'private',live:{}};};
+ const profiles=await Promise.all([cache.get('a',load),cache.get('a',load)]);
+ assert.equal(loads,1);
+ assert.deepEqual(profiles[0],{schemaVersion:1,id:'a',name:undefined,category:undefined,
+  district:undefined,address:undefined,hours:'09:00-18:00',description:undefined});
+ now=59_999;
+ await cache.get('a',load);
+ assert.equal(loads,1);
+ now++;
+ await cache.get('a',load);
+ assert.equal(loads,2);
+ await cache.invalidate('a');
+ await cache.get('a',load);
+ assert.equal(loads,3);
+ assert.equal(cache.metrics.hits,1);
+});
+test('a stale disabled-KV fill cannot evict a newer pending fill or repopulate the cache',async()=>{
+ const cache=new PublicProfileCache({enabled:false});
+ const prior=Promise.withResolvers(),next=Promise.withResolvers();
+ const stale=cache.get('a',()=>prior.promise);
+ await cache.invalidate('a');
+ const fresh=cache.get('a',()=>next.promise);
+ prior.resolve({id:'a',name:'Old'});
+ assert.equal((await stale).name,'Old');
+ const shared=cache.get('a',()=>assert.fail('The new fill should still be pending'));
+ next.resolve({id:'a',name:'New'});
+ assert.equal((await fresh).name,'New');
+ assert.equal((await shared).name,'New');
+ assert.equal((await cache.get('a',()=>assert.fail('Expected a cache hit'))).name,'New');
+});
