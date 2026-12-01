@@ -61,7 +61,13 @@ export class BrowserRoom extends DurableObject {
   }catch{try{ws.close(1011,'Delivery interrupted');}catch{}}}
  }
  // Trusted RPC only. No HTTP publish endpoint. Scheduling coalesces replay bursts.
- async publish(cafe){this.bind(cafe);if(!this.ctx.getWebSockets().length)return;const alarm=await this.ctx.storage.getAlarm();if(!alarm||alarm>Date.now()+500)await setMeasuredAlarm(this.ctx,this.sqlMetrics,Date.now()+500);}
+ async publish(cafe,invalidate=false){
+  this.bind(cafe);
+  if(invalidate){
+   if(this.refreshing)await this.refreshing.catch(()=>{});
+   this.sql.exec('UPDATE room_state SET at=0 WHERE id=1 AND at<>0');
+  }
+  if(!this.ctx.getWebSockets().length)return;const alarm=await this.ctx.storage.getAlarm();if(!alarm||alarm>Date.now()+500)await setMeasuredAlarm(this.ctx,this.sqlMetrics,Date.now()+500);}
  async alarm(){
   const sockets=this.ctx.getWebSockets();if(!sockets.length)return;
   try{
@@ -83,4 +89,4 @@ export class BrowserRoom extends DurableObject {
  webSocketClose(ws,code,reason){try{ws.close(code===1006?1001:code,reason);}catch{}}
  webSocketError(ws){try{ws.close(1011,'Connection error');}catch{}}
 }
-export function notifyCafe(env,cafe){if(env.LS_BROWSER_REALTIME_ENABLED!=='1')return;return env.BROWSER_ROOMS?.get(env.BROWSER_ROOMS.idFromName('cafe:'+cafe)).publish(cafe);}
+export function notifyCafe(env,cafe,invalidate=false){if(env.LS_BROWSER_REALTIME_ENABLED!=='1')return;return env.BROWSER_ROOMS?.get(env.BROWSER_ROOMS.idFromName('cafe:'+cafe)).publish(cafe,invalidate);}

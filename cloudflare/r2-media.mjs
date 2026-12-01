@@ -16,7 +16,7 @@ export const mediaKey = (cafe,kind,ext) => {
 export const managedKey = /^cafes\/[A-Za-z0-9_](?:[A-Za-z0-9_.-]|%3A)*\/(cover|gallery|menu|thumbnails)\/v1-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\.(jpg|png|webp)$/;
 export const legacyKey = /^media\/v1\/cafes\/[A-Za-z0-9_.:%-]+\/[A-Za-z0-9_.:%-]+\.(jpg|png|webp)$/;
 export const unavailable = () => fail(503,'media_unavailable','Image storage temporarily unavailable. Please retry.');
-const mediaMutationPath=/^\/api\/v1\/(?:(?:owner\/|admin\/)?cafes\/[^/]+\/(?:photos(?:\/.*)?|images(?:\/.*)?|menu\/products\/[^/]+\/image)|files\/photos\/[^/]+)\/?$/;
+const mediaMutationPath=/^\/api\/v1\/(?:(?:owner\/|admin\/)?cafes\/[^/]+\/(?:application-photos|photos(?:\/.*)?|images(?:\/.*)?|menu\/products\/[^/]+\/image)|files\/photos\/[^/]+)\/?$/;
 export function enforceMediaMaintenance(env,method,path) {
   if(!mediaFrozen(env)||!['POST','PUT','PATCH','DELETE'].includes(method)) return;
   if((method==='POST'&&path==='/api/v1/applications')||mediaMutationPath.test(path))

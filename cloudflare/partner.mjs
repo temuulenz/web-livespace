@@ -4,40 +4,8 @@ import {authorizedBatch} from '../shared/business/write-authorization.mjs';
 import { readLegacyPhoto,mediaResponse,selectMediaVariant,deliverMedia } from './media.mjs';
 import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,discardStage,IMAGE_JSON_LIMIT,ownerAssertion,ownerBatch,ownerScope,readObject,r2Enabled,stageObject,unavailable,uploadLimit} from './r2-media.mjs';
 import { decodeImage } from '../shared/image-validation.mjs';
-import { APIError as HttpError, all, first, run, batch, json, fail, body, now, id, token, sha, credentials, publicUser, guard, session, startSession } from './core.mjs';
-import { parseHours, projectToMap } from '../js/live/levels.js';
-const DISTRICTS = ['Сүхбаатар', 'Чингэлтэй', 'Баянгол', 'Хан-Уул', 'Баянзүрх', 'Сонгинохайрхан'];
-const CATEGORIES = ['Кафе', 'Коворкинг', 'Номын сан'];
-const PURPOSES = ['Сурах', 'Ажиллах', 'Найзуудтай', 'Тухтай'];
-
-function validateApplication(input) {
-  const details = {};
-  const text = (key, max, required = true) => {
-    const value = typeof input[key] === 'string' ? input[key].trim() : '';
-    if (required && !value) details[key] = 'Энэ талбарыг бөглөнө үү';
-    else if (value.length > max) details[key] = `${max} тэмдэгтээс ихгүй`;
-    return value;
-  };
-  const form = {
-    cafe_name: text('cafe_name', 80), contact_name: text('contact_name', 80), phone: text('phone', 30), email: text('email', 200),
-    district: text('district', 40), category: text('category', 40), address: text('address', 200), hours: text('hours', 20),
-    description: text('description', 1000), extra: text('extra', 2000, false)
-  };
-  if (form.phone && form.phone.replace(/\D/g, '').length < 8) details.phone = '8 оронтой дугаар оруулна уу';
-  if (form.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) details.email = 'И-мэйл хаяг буруу байна';
-  if (form.district && !DISTRICTS.includes(form.district)) details.district = 'Дүүргээ сонгоно уу';
-  if (form.category && !CATEGORIES.includes(form.category)) details.category = 'Төрлөө сонгоно уу';
-  if (form.hours && !parseHours(form.hours)) details.hours = 'Цагийг 08:00–22:00 хэлбэрээр оруулна уу';
-  form.purposes = Array.isArray(input.purposes) ? [...new Set(input.purposes.filter(p => PURPOSES.includes(p)))] : [];
-  form.seats = input.seats == null || input.seats === '' ? null : Number(input.seats);
-  if (form.seats != null && (!Number.isInteger(form.seats) || form.seats < 1 || form.seats > 2000)) details.seats = '1–2000 хооронд бүхэл тоо';
-  form.lat = Number.isFinite(input.lat) ? input.lat : null;
-  form.lng = Number.isFinite(input.lng) ? input.lng : null;
-  const photos = Array.isArray(input.photos) ? input.photos : [];
-  if (photos.length < 3 || photos.length > 4) details.photos = 'Кафены 3–4 зураг оруулна уу';
-  if (Object.keys(details).length) throw new HttpError(422, 'validation_failed', 'Маягтаа шалгана уу', details);
-  return { form, photos };
-}
+import { APIError as HttpError, first, batch, json, fail, body, now, id, token, sha, publicUser, guard, session, startSession } from './core.mjs';
+import { APPLICATION_PHOTO_LIMIT, validateApplication } from '../shared/partnership.mjs';
 
 export function decodePhoto(dataUrl,maxBytes) {
  try{return decodeImage(dataUrl,maxBytes);}catch(e){throw new HttpError(e.message==='image_size'?413:422,e.message==='image_size'?'photo_too_large':'invalid_photo','Invalid or oversized JPEG, PNG or WebP image');}
@@ -51,7 +19,7 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
   const enabled=r2Enabled(env);
   const submit=async()=>{
    const input=enabled?await readMediaUpload(req,IMAGE_JSON_LIMIT):await body(req,6*1024*1024);
-   const {form,photos}=validateApplication(input);
+   const {form,photos,location}=validateApplication(input,fail);
    const max=enabled?await uploadLimit(db):1048576;
    const decoded=photos.map(p=>enabled?decodeUpload(p,max):decodePhoto(p,max));
    if(!enabled) {
@@ -60,9 +28,8 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
      fail(503,'media_budget_exceeded','Legacy image storage budget reached');
    }
    const applicationId=id('app'),cafeId=id('cafe'),claimToken=token('lsc_'),t=now();
-   const position=form.lat!=null && form.lng!=null?projectToMap(form.lat,form.lng):{x:null,y:null};
    const entries=[
-    [`INSERT INTO cafes(id,name,status,data_mode,category,district,address,lat,lng,map_x,map_y,hours,phone,contact_name,email,description,tags,total_seats,created_at,updated_at,owner_id) VALUES(?,?,'submitted','live',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,cafeId,form.cafe_name,form.category,form.district,form.address,form.lat,form.lng,position.x,position.y,form.hours,form.phone,form.contact_name,form.email,form.description,JSON.stringify(form.purposes),form.seats,t,t,user?.id || null],
+    [`INSERT INTO cafes(id,name,status,data_mode,category,district,address,lat,lng,map_x,map_y,hours,phone,contact_name,email,description,tags,total_seats,created_at,updated_at,owner_id) VALUES(?,?,'submitted','live',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,cafeId,form.cafe_name,form.category,form.district,form.address,form.lat,form.lng,location.map_x??null,location.map_y??null,form.hours,form.phone,form.contact_name,form.email,form.description,JSON.stringify(form.purposes),form.seats,t,t,user?.id || null],
     ['INSERT INTO applications(id,cafe_id,claim_token_hash,owner_id,form,created_at) VALUES(?,?,?,?,?,?)',applicationId,cafeId,user?null:sha(claimToken),user?.id || null,JSON.stringify(form),t],
     ["INSERT INTO status_history(cafe_id,to_status,note,at) VALUES(?,'submitted','Хүсэлт илгээгдсэн',?)",cafeId,t]
    ];
@@ -89,20 +56,72 @@ export async function partner(req,db,user,createUser,limit,env={DB:db}) {
   return enabled?withMediaUpload(req,submit):submit();
  }
  if((p==='/api/v1/auth/register-owner' || p==='/api/v1/applications/claim') && req.method==='POST') {
-  const x=await body(req);const app=typeof x.claim_token==='string'?await first(db,'SELECT * FROM applications WHERE claim_token_hash=?',sha(x.claim_token)):null;
+  const registering=p.endsWith('/register-owner');
+  if(registering) {
+   if(env.LS_OWNER_SELF_REGISTRATION_ENABLED!=='1')fail(403,'registration_disabled','Contact LiveSpace to create an owner account');
+   limit(`register:${req.headers.get('cf-connecting-ip')}`,10,3600000);
+  }else guard(user);
+  const x=await body(req);
+  const app=typeof x.claim_token==='string' && x.claim_token.startsWith('lsc_')
+   ?await first(db,'SELECT * FROM applications WHERE claim_token_hash=?',sha(x.claim_token)):null;
   if(!app)fail(400,'invalid_claim','Invalid or used claim token');
-  if(p.endsWith('/register-owner')){limit(`register:${req.headers.get('cf-connecting-ip')}`,10,3600000);user=await createUser(db,x,'user');}else guard(user); // promotion to owner happens only inside the winning claim batch
-  // Serialize claims using conditional writes in one atomic batch; a unique claim
-  // reservation prevents two accounts racing the same one-time token.
-  await authorizedBatch({batch:entries=>batch(db,entries)},fail,user,null,'user',[
-   ['UPDATE applications SET owner_id=?,claim_token_hash=NULL WHERE id=? AND owner_id IS NULL AND claim_token_hash=?',user.id,app.id,app.claim_token_hash],
+  const claim=actor=>[
+   ['UPDATE applications SET owner_id=?,claim_token_hash=NULL WHERE id=? AND owner_id IS NULL AND claim_token_hash=? AND EXISTS(SELECT 1 FROM cafes WHERE id=? AND owner_id IS NULL)',actor.id,app.id,app.claim_token_hash,app.cafe_id],
    ["SELECT json(CASE WHEN changes()=1 THEN '{}' ELSE 'claim_conflict' END)"],
-   ['INSERT INTO claim_reservations(application_id,user_id) VALUES(?,?)',app.id,user.id],
-   ['UPDATE cafes SET owner_id=?,updated_at=? WHERE id=?',user.id,now(),app.cafe_id],
-   ["UPDATE users SET role=CASE WHEN role='user' THEN 'owner' ELSE role END WHERE id=?",user.id]
+   ['INSERT INTO claim_reservations(application_id,user_id) VALUES(?,?)',app.id,actor.id],
+   ['UPDATE cafes SET owner_id=?,updated_at=? WHERE id=?',actor.id,now(),app.cafe_id]
+  ];
+  if(registering){
+   const owner=await createUser(db,x,'owner',claim);
+   return json({user:publicUser(owner),cafe_id:app.cafe_id},201,{'Set-Cookie':await startSession(db,owner.id,req)});
+  }
+  await authorizedBatch({batch:entries=>batch(db,entries)},fail,user,null,'user',[
+   ...claim(user),["UPDATE users SET role='owner' WHERE id=? AND role='user'",user.id]
   ]);
   const found=await first(db,'SELECT * FROM users WHERE id=?',user.id);
-  return json({user:publicUser(found),cafe_id:app.cafe_id},p.endsWith('/register-owner')?201:200,p.endsWith('/register-owner')?{'Set-Cookie':await startSession(db,user.id,req)}:{});
+  return json({user:publicUser(found),cafe_id:app.cafe_id});
+ }
+ const append=/^\/api\/v1\/owner\/cafes\/([^/]+)\/application-photos$/.exec(p);
+ if(append && req.method==='POST') {
+  guard(user,'owner','admin');
+  const cafeId=decodeURIComponent(append[1]);
+  const app=await first(db,`SELECT a.id FROM applications a JOIN cafes c ON c.id=a.cafe_id
+   WHERE c.id=? AND c.owner_id=? ORDER BY a.created_at,a.id LIMIT 1`,cafeId,user.id);
+  if(!app)fail(404,'not_found','Application not found');
+  limit(`application-photo:${user.id}`,15,60000);
+  assertWritable(env);
+  if(!r2Enabled(env))unavailable();
+  bucket(env);
+  const count=()=>first(db,'SELECT COUNT(*) total,COALESCE(MAX(position),-1) last FROM application_photos WHERE application_id=?',app.id);
+  const photoLimit=()=>fail(409,'photo_limit','An application can have at most four photos');
+  if((await count()).total>=APPLICATION_PHOTO_LIMIT)photoLimit();
+  return withMediaUpload(req,async()=>{
+   const input=await readMediaUpload(req,IMAGE_JSON_LIMIT);
+   if(Object.keys(input).some(key=>key!=='image'))fail(422,'validation_failed','Invalid image fields');
+   const assertions=ownerAssertion(cafeId,user,'owner');
+   const photo=await optimizeUpload(env,decodeUpload(input.image,await uploadLimit(db)),'gallery',assertions);
+   const staged=await stageObject(env,cafeId,'gallery',photo,assertions);
+   const photoId=id('pho'),t=now();
+   let position;
+   try{
+    const [,insert]=await ownerBatch(db,cafeId,user,'owner',[
+     [`INSERT INTO application_photos(id,application_id,file,mime,size,position,created_at)
+        SELECT ?,?,?,?,?,COALESCE(MAX(position),-1)+1,? FROM application_photos WHERE application_id=? HAVING COUNT(*)<? RETURNING position`,
+      photoId,app.id,photoId,photo.mime,staged.size,t,app.id,APPLICATION_PHOTO_LIMIT],
+     changed(),...activate(staged.key),
+     ["INSERT INTO media_objects(photo_id,cafe_id,object_key,sha256,visibility,created_at) VALUES(?,?,?,?,'private',?)",
+      photoId,cafeId,staged.key,staged.hash,t],
+     audit(cafeId,user,'application.media.write',photoId)
+    ]);
+    position=insert.results[0].position;
+   }catch(error){
+    await discardStage(env,staged.key);
+    if(error.code==='access_changed' && (await count()).total>=APPLICATION_PHOTO_LIMIT)photoLimit();
+    throw error;
+   }
+   return json({id:photoId,mime:photo.mime,size:staged.size,position,url:`/api/v1/files/photos/${photoId}`},
+    201,{ETag:'"'+staged.hash+'"'});
+  });
  }
  if(/^\/api\/v1\/files\/photos\/[^/]+$/.test(p) && (
     ['GET','HEAD'].includes(req.method) || (r2Enabled(env)&&['PUT','DELETE'].includes(req.method)))) {

@@ -140,13 +140,11 @@ Repeat API verification with an approved owner and a Super Admin. Save the relea
 
 ### Rollback
 
-Before cleanup or new media mutations, roll back to the bridge, which serves retained D1 bytes while writes remain frozen. D1 migrations 0017–0019 stay applied. Keep the R2 bucket and journals so a subsequent migration can resume. The pre-Phase-12 version is only a fallback if it can still resolve all old media sources.
+1. Record the active Worker version, verify the existing production account and review a retained recovery version. Its code must serve current private application media, historical gallery and menu URLs. It must use the same D1, private R2, and required Durable Object bindings and retain `LS_R2_MEDIA_ENABLED=1`. Match the trial signup policy and the `TEMPLATES` binding when provisioned. The old static and Phase 7.2 configs cannot serve R2-only media and their build hooks reject use.
+2. After explicit authorization, use the Worker dashboard or `npx wrangler rollback REVIEWED_VERSION_ID --name livespace --config wrangler.jsonc`. Rollback changes Worker traffic and version configuration. It preserves the current state of D1, R2, KV and Durable Objects. Cloudflare may reject a target after changes to Durable Object class lifecycles or when a bound resource is unavailable. If no compatible version remains, prepare an approved forward fix with the current binding configuration. [Cloudflare Workers rollback documentation](https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/)
+3. If writes need freezing, use a reviewed R2-aware version with `LS_MEDIA_MAINTENANCE=1` and R2 reads enabled. Verify authenticated private reads, anonymous denial, and the existing public URLs. Keep additive D1 migrations applied. If binary recovery is necessary, verify the private backup in a disposable database and prepare a selective restore against current references and deletions. Keep production rows and R2 objects intact.
 
-```bash
-npx wrangler rollback "$bridge_version" --name livespace --durable-objects-code-update-mode immediate
-```
-
-After cleanup or reopening writes, roll back only to an R2-aware version that supports the current metadata and bucket. Freeze image mutations with the deployment command in step 5. App data and images written since cutover must remain intact. If D1 binary recovery is unavoidable, restore the frozen SQL export into a disposable database, extract and verify only applicable legacy media rows, then prepare an independently reviewed selective restore. New objects above the old D1 size limit need an R2-aware version. Do not run a whole-database restore over production, because that would rewind unrelated writes. A backup restore must not resurrect an image that an authorized user deleted after cutover.
+The earlier pre-cleanup bridge served retained D1 image bytes during migration. Its historical use is recorded below.
 
 ## Minimal remote Images integration test
 

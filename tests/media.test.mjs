@@ -451,7 +451,6 @@ test('migration dry-run, copy, resume, verify and cleanup preserve legacy refere
 });
 
 test('historical cover keeps its public URL, order and bytes on rerun and rollback',async()=>{
-  await env.DB.exec('CREATE TABLE cafe_photos (id TEXT PRIMARY KEY,cafe_id TEXT,mime TEXT,size INTEGER,width INTEGER,height INTEGER,sha256 TEXT,position INTEGER,is_cover INTEGER,ready INTEGER,object_key TEXT,bytes BLOB,created_at TEXT)');
   await run(env.DB,`INSERT INTO cafe_photos(id,cafe_id,mime,size,width,height,sha256,position,is_cover,ready,bytes,created_at)
     VALUES('legacy-cover','b','image/jpeg',?,?,?,?,8,1,1,?,?)`,jpeg.length,photo.width,photo.height,sha(jpeg),jpeg,clock);
   const frozen={...env,LS_MEDIA_MAINTENANCE:'1',LS_R2_MEDIA_ENABLED:'0'};
@@ -491,6 +490,31 @@ test('concurrent reservations cap monthly attempts including failed retries',asy
     await assert.rejects(optimizeUpload(binding,photo,'cover'),{code:'media_transform_limit'});
     assert.equal((await first(env.DB,'SELECT attempts FROM r2_media_transform_usage WHERE month=?',month)).attempts,4000);
   } finally {await run(env.DB,'UPDATE r2_media_transform_usage SET attempts=? WHERE month=?',before,month);}
+});
+
+test('later application photos are capped, quota-accounted and private in R2', async () => {
+  const application = await data(await request('/applications','POST',{
+    cafe_name:'Later photos',contact_name:'Owner',phone:'88000000',
+    district:'Сүхбаатар',address:'Street',hours:'00:00–23:59',photos:[]
+  },'owner'),201);
+  const path='/owner/cafes/'+application.cafe_id+'/application-photos';
+  assert.equal((await request(path,'POST',{image:image()})).status,401);
+  assert.equal((await request(path,'POST',{image:image()},'other')).status,404);
+  assert.equal((await request(path,'POST',{image:'invalid'},'owner')).status,422);
+  assert.equal((await request(path,'POST',{image:image()},'owner',{...env,LS_MEDIA_MAINTENANCE:'1'})).status,503);
+  const previous=await usage(application.cafe_id);
+  for(let i=0;i<4;i++){
+    const saved=await data(await request(path,'POST',{image:image()},'owner'),201);
+    assert.equal(saved.position,i);
+    const url=saved.url.slice('/api/v1'.length);
+    const response=await request(url,'GET',null,'owner');
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('cache-control'),'private, no-cache');
+    assert.equal((await request(url)).status,401);
+    assert.equal((await request(url,'GET',null,'other')).status,404);
+  }
+  assert.ok(await usage(application.cafe_id)>previous);
+  assert.equal((await request(path,'POST',{image:image()},'owner')).status,409);
 });
 
 test('the actual local Worker serves strict R2 media on existing URLs',async()=>{

@@ -8,6 +8,7 @@ import { PLAN_LIMITS, sanitizePlans } from '../js/simulation/layout-sanitize.js'
 import { LAYOUTS, DEMO_LAYOUT, DESIGNS, resolveLayout, arrangementOf } from '../js/simulation/layouts.js';
 import { sanitizeItems } from '../js/simulation/catalog.js';
 import { ADMIN, startServer } from './support/server.mjs';
+import { verifyVisualizationWrites } from './support/visualization-write.mjs';
 
 // Every kind of layout that exists today: seeded demo cafés, old preset names, the templates as the
 // editor exports them, the design files, and a deterministic set of random, partly invalid configs.
@@ -136,5 +137,14 @@ test('save → read on the Node server: one plan and three plans, the public vie
     // A ready visualization with a rejected layout is refused, as before for an unusable layout.
     const broken = v2(); broken.plans[1].id = 'hall-a';
     assert.equal((await admin.put('/api/v1/admin/cafes/A/visualization', { status: 'ready', layout: broken })).status, 400);
+  } finally { await server.stop(); }
+});
+
+test('Node visualization writes preserve existing data and enforce the layout and request limits', async () => {
+  const server = await startServer();
+  try {
+    const admin = server.client();
+    assert.equal((await admin.post('/api/v1/auth/login', ADMIN)).status, 200);
+    await verifyVisualizationWrites(server.origin, admin.cookie);
   } finally { await server.stop(); }
 });

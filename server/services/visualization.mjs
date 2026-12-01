@@ -14,7 +14,7 @@
 // admin reviews it and saves it; nothing is published automatically.
 
 import { LAYOUTS, LAYOUT_IDS } from '../../js/simulation/layouts.js';
-import { isMultiPlan, sanitizeLook, sanitizeRoom, sanitizeCounterSize, sanitizeItems, sanitizePlans } from '../../js/simulation/layout-sanitize.js';
+import { PLAN_LIMITS, isMultiPlan, jsonBytes, sanitizeLook, sanitizeRoom, sanitizeCounterSize, sanitizeItems, sanitizePlans } from '../../js/simulation/layout-sanitize.js';
 import { TEMPLATE_ID } from '../../js/simulation/template-sanitize.js';
 
 const OLD_PRESETS = { classic: 'minimal', library: 'minimal', workspace: 'minimal', social: 'artistic', lounge: 'artistic' };
@@ -46,6 +46,30 @@ export const ruleBasedProvider = {
 export function sanitizeLayout(layout) {
   if (isMultiPlan(layout)) return sanitizePlans(layout, sanitizePlanLayout);
   return sanitizePlanLayout(layout);
+}
+
+// Allow room for status, generator, and up to 2,000 notes characters, even
+// when their JSON encoding uses six bytes per character.
+export const VISUALIZATION_BODY_LIMIT = PLAN_LIMITS.bytes + 16 * 1024;
+
+export function resolveVisualizationLayout(layout, currentLayout, invalid) {
+  // The existing write API treats both omission and explicit null as retaining the layout.
+  if (layout == null) return currentLayout || null;
+
+  const singlePlan = value => value && typeof value === 'object' && !Array.isArray(value) &&
+    !Object.hasOwn(value, 'version') && !Object.hasOwn(value, 'plans');
+  let saved;
+  try {
+    if (isMultiPlan(layout)) {
+      saved = sanitizePlans(layout, plan => singlePlan(plan) ? sanitizePlanLayout(plan) : null);
+    } else if (singlePlan(layout) && jsonBytes(layout) <= PLAN_LIMITS.bytes) {
+      saved = sanitizePlanLayout(layout);
+    }
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+  }
+  if (!saved) invalid('Invalid visualization layout');
+  return saved;
 }
 
 // One plan. The classic fields below keep their rules and limits; a layout without the

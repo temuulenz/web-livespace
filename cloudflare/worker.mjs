@@ -22,12 +22,14 @@ import { createCafeOwnership } from '../server/services/cafe-ownership.mjs';
 import { DurableObject } from 'cloudflare:workers';
 import { ingest } from './ingest.mjs';
 import { partner } from './partner.mjs';
-import { sanitizeLayout, ruleBasedProvider } from '../server/services/visualization.mjs';
+import { resolveVisualizationLayout, ruleBasedProvider, VISUALIZATION_BODY_LIMIT } from '../server/services/visualization.mjs';
 import { all, first, run, batch, json, error, fail, body, credentials, hashPassword, verifyPassword, publicUser, guard, session, isQuotaError, startSession, now, id, token, sha, parse, deviceAuth } from './core.mjs';
 import { cafeView as rawCafeView, liveUpdate, ownerView as rawOwnerView, ownerSafeView, deviceView as rawDeviceView } from './views.mjs';
+import { hourlyReport, hourlyReportRange } from '../shared/hourly-cafe-report.mjs';
 import { createSensorHistory } from './history.mjs';
 import { SENSOR_ID } from '../server/lib/telemetry-schema.mjs';
-import { parseHours, SETUP_STATUSES, NEW_CAFE_STATUSES, projectToMap } from '../js/live/levels.js';
+import { cafeLocation, hasGps, requireCafeLocation } from '../shared/cafe-location.mjs';
+import { parseHours, SETUP_STATUSES, NEW_CAFE_STATUSES } from '../js/live/levels.js';
 export { SensorGateway } from './sensors.mjs';
 
 // Isolate-local limiter supplements Cloudflare's platform protections. It is not
@@ -35,10 +37,21 @@ export { SensorGateway } from './sensors.mjs';
 const buckets=new Map();
 function limit(key,max,ms) {const t=Date.now();if(buckets.size>10000)for(const [k,b]of buckets)if(b.until<t)buckets.delete(k);let b=buckets.get(key);if(!b || b.until<t){b={count:0,until:t+ms};buckets.set(key,b);}if(++b.count>max)fail(429,'rate_limited','Too many requests');}
 const routeId=(p,re)=>re.exec(p)?.slice(1).map(x=>x===undefined?undefined:decodeURIComponent(x));
-async function createUser(db,input,role='user',auth) {
+async function createUser(db,input,role,auth,onCreate) {
  const x=credentials(input);if(await first(db,'SELECT id FROM users WHERE email=?',x.email))fail(409,'email_taken','Email already registered');
  const u={id:id('usr'),email:x.email,name:x.name,role};
- await run(db,'INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES(?,?,?,?,?,?)',u.id,u.email,await auth.passwordHash(x.password),u.name,u.role,now());return u;
+ const entry=['INSERT INTO users(id,email,password_hash,name,role,created_at) VALUES(?,?,?,?,?,?)',
+  u.id,u.email,await auth.passwordHash(x.password),u.name,u.role,now()];
+ try {
+  if(onCreate)await batch(db,[entry,...onCreate(u)]);
+  else await run(db,...entry);
+ }catch(error){
+  const message=String(error.message)+' '+String(error.cause?.message);
+  if(/UNIQUE constraint failed: users.email/i.test(message))fail(409,'email_taken','Email already registered');
+  if(onCreate && /malformed JSON/i.test(message))fail(409,'claim_conflict','Application already claimed');
+  throw error;
+ }
+ return u;
 }
 async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  const u=new URL(req.url),p=u.pathname,m=req.method,db=env.DB,query=Object.fromEntries(u.searchParams);
@@ -127,7 +140,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   return json(summary);
  }
  const auth=env.SENSORS.get(env.SENSORS.idFromName('auth'));
- const registerUser=(db,input,role='user')=>createUser(db,input,role,auth);
+ const registerUser=(db,input,role='user',onCreate)=>createUser(db,input,role,auth,onCreate);
  const userAccess=createUserAccess({sql:{first:(query,...args)=>first(db,query,...args),all:(query,...args)=>all(db,query,...args),batch:entries=>batch(db,entries)},hashPassword:password=>auth.passwordHash(password),verifyPassword:(password,hash)=>auth.passwordVerify(password,hash),fail,id});
  const cafeOwnership=createCafeOwnership({sql:{first:(query,...args)=>first(db,query,...args),batch:entries=>batch(db,entries)},fail,id});
  if(p==='/api/v1/auth/reauthenticate' && m==='POST'){limit(`reauth:${user?.id}:${req.headers.get('cf-connecting-ip')}`,10,900000);return json(await userAccess.reauthenticate(user,(await body(req)).password));}
@@ -143,7 +156,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  }
 
  const partnerResponse=await partner(req,db,user,registerUser,limit,env);if(partnerResponse)return partnerResponse;
- if(p==='/api/v1/auth/register' && m==='POST') {limit(`register:${req.headers.get('cf-connecting-ip')}`,10,3600000);const user=await registerUser(db,await body(req));return json({user:publicUser(user)},201,{'Set-Cookie':await startSession(db,user.id,req)});}
+ if(p==='/api/v1/auth/register' && m==='POST') {if(env.LS_PUBLIC_REGISTRATION_ENABLED!=='1')fail(403,'registration_disabled','Contact LiveSpace to create an account');limit(`register:${req.headers.get('cf-connecting-ip')}`,10,3600000);const user=await registerUser(db,await body(req));return json({user:publicUser(user)},201,{'Set-Cookie':await startSession(db,user.id,req)});}
  if(p==='/api/v1/auth/login' && m==='POST') {
   limit(`login:${req.headers.get('cf-connecting-ip')}`,20,900000);const x=await body(req);const found=typeof x.email==='string'?await first(db,`SELECT u.*, ${SUPER_ADMIN_SELECT} FROM users u WHERE email=?`,x.email.trim().toLowerCase()):null;
   if(!found || found.disabled_at || typeof x.password!=='string' || x.password.length>200 || !await auth.passwordVerify(x.password,found.password_hash))fail(401,'invalid_credentials','Invalid email or password');
@@ -176,11 +189,28 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   }
   return json(await cached.promise);
  }
+ const report=routeId(p,/^\/api\/v1\/owner\/cafes\/([^/]+)\/report$/);
+ if(report && m==='GET'){
+  const authorize=async actor=>{
+   guard(actor,'owner','admin');
+   const row=await first(db,'SELECT id,data_mode FROM cafes WHERE id=? AND owner_id=?',report[0],actor.id);
+   if(!row)fail(404,'not_found','Cafe not found');
+   return row;
+  };
+  const row=await authorize(user);
+  limit(`owner-report:${user.id}`,60,60000);
+  const range=hourlyReportRange(query,fail);
+  const data=row.data_mode==='demo'||range.since===range.until?null:await createSensorHistory(db,{
+   sensorExpectedIntervalSec:expectedIntervalSec,sensorStaleAfterSec:staleAfterSec
+  }).read(row.id,range,{privateView:true,aggregatesOnly:true});
+  await authorize(await session(db,req));
+  return json(hourlyReport(range,data));
+ }
  if(p==='/api/v1/owner/cafes' && m==='GET'){guard(user,'owner','admin');const rows=await all(db,'SELECT * FROM cafes WHERE owner_id=? ORDER BY created_at',user.id);return json({cafes:await Promise.all(rows.map(async r=>ownerSafeView(await ownerView(db,r))))});}
  a=routeId(p,/^\/api\/v1\/owner\/cafes\/([^/]+)$/);
  if(a && m==='PATCH') {
   guard(user,'owner','admin');const row=await first(db,'SELECT * FROM cafes WHERE id=? AND owner_id=?',a[0],user.id);if(!row)fail(404,'not_found','Cafe not found');
-  const x=await body(req),next={};for(const [k,max]of [['hours',20],['phone',30],['contact_name',80],['description',1000]])if(x[k]!=null){if(typeof x[k]!=='string' || x[k].length>max)fail(422,'validation_failed','Invalid '+k);next[k]=x[k].trim();}
+  const x=await body(req),next={};for(const [k,max]of [['hours',20],['phone',30],['contact_name',80],['description',1000],['address',200],['district',40]])if(x[k]!=null){if(typeof x[k]!=='string' || x[k].length>max)fail(422,'validation_failed','Invalid '+k);next[k]=x[k].trim();}
   if(next.hours && !parseHours(next.hours))fail(422,'validation_failed','Invalid hours');await update(db,'cafes',row.id,{...next,updated_at:now()});return json({cafe:ownerSafeView(await ownerView(db,await first(db,'SELECT * FROM cafes WHERE id=?',row.id)))});
  }
  if(p.startsWith('/api/v1/admin/')) {
@@ -195,15 +225,36 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   if(p==='/api/v1/admin/applications' && m==='GET')return json({applications:(await all(db,`SELECT a.id,a.cafe_id,a.created_at,a.form,a.owner_id IS NOT NULL has_owner,c.status,c.name,u.email owner_email,(SELECT COUNT(*) FROM application_photos p WHERE p.application_id=a.id) photo_count FROM applications a JOIN cafes c ON c.id=a.cafe_id LEFT JOIN users u ON u.id=a.owner_id ORDER BY a.created_at DESC`)).map(r=>({...r,has_owner:!!r.has_owner,form:parse(r.form,{})}))});
   if(p==='/api/v1/admin/cafes' && m==='GET')return json({cafes:await all(db,`SELECT c.*,u.email owner_email,(SELECT COUNT(*) FROM devices d WHERE d.cafe_id=c.id AND d.revoked_at IS NULL) device_count,(SELECT MAX(ts) FROM measurements m WHERE m.cafe_id=c.id) last_measurement_at,(SELECT id FROM applications a WHERE a.cafe_id=c.id LIMIT 1) application_id,json_extract(c.visualization,'$.status') visualization_status FROM cafes c LEFT JOIN users u ON u.id=c.owner_id ORDER BY sort_order,created_at`)});
   // Register a café from the admin dashboard: the same rules and response as server/routes/admin.mjs.
-  if(p==='/api/v1/admin/cafes' && m==='POST'){limit(`cafe-create:${user.id}:${req.headers.get('cf-connecting-ip')}`,30,60000);const {owner_email:ownerEmail=null,status='contacting',...fields}=await body(req);if(typeof fields.name!=='string' || !fields.name.trim())fail(422,'validation_failed','Кафены нэр оруулна уу',{name:'заавал'});if(!NEW_CAFE_STATUSES.includes(status))fail(400,'bad_request','Invalid status');const x=cleanCafe(fields);if(x.lat!=null && x.lng!=null && x.map_x===undefined && x.map_y===undefined){const position=projectToMap(x.lat,x.lng);x.map_x=position.x;x.map_y=position.y;}const cafeId=id('cafe'),t=now(),row={...x,id:cafeId,status,created_at:t,updated_at:t};await secureBatch([[`INSERT INTO cafes(${Object.keys(row).join(',')}) VALUES(${Object.keys(row).map(()=>'?').join(',')})`,...Object.values(row)],['INSERT INTO status_history(cafe_id,from_status,to_status,note,actor_id,at) VALUES(?,NULL,?,?,?,?)',cafeId,status,'Админ бүртгэсэн',user.id,t]]);let owner=null,ownerError=null;if(typeof ownerEmail==='string' && ownerEmail.trim()){try{owner=(await cafeOwnership.setOwner(user,cafeId,{email:ownerEmail.trim()})).owner;}catch(e){ownerError=e.message;}}return json({cafe:{id:cafeId,name:row.name,status},owner,owner_error:ownerError},201);}
+  if(p==='/api/v1/admin/cafes' && m==='POST'){limit(`cafe-create:${user.id}:${req.headers.get('cf-connecting-ip')}`,30,60000);const {owner_email:ownerEmail=null,status='contacting',...fields}=await body(req);if(typeof fields.name!=='string' || !fields.name.trim())fail(422,'validation_failed','Кафены нэр оруулна уу',{name:'заавал'});if(!NEW_CAFE_STATUSES.includes(status))fail(400,'bad_request','Invalid status');const x={...cleanCafe(fields),...cafeLocation(fields,{},fail)};const cafeId=id('cafe'),t=now(),row={...x,id:cafeId,status,created_at:t,updated_at:t};await secureBatch([[`INSERT INTO cafes(${Object.keys(row).join(',')}) VALUES(${Object.keys(row).map(()=>'?').join(',')})`,...Object.values(row)],['INSERT INTO status_history(cafe_id,from_status,to_status,note,actor_id,at) VALUES(?,NULL,?,?,?,?)',cafeId,status,'Админ бүртгэсэн',user.id,t]]);let owner=null,ownerError=null;if(typeof ownerEmail==='string' && ownerEmail.trim()){try{owner=(await cafeOwnership.setOwner(user,cafeId,{email:ownerEmail.trim()})).owner;}catch(e){ownerError=e.message;}}return json({cafe:{id:cafeId,name:row.name,status},owner,owner_error:ownerError},201);}
   a=routeId(p,/^\/api\/v1\/admin\/cafes\/([^/]+)(?:\/(status|visualization|owner))?$/);
   if(a) {
    const row=await first(db,'SELECT * FROM cafes WHERE id=?',a[0]);if(!row)fail(404,'not_found','Cafe not found');
    if(a[1]==='owner' && m==='PUT'){limit(`cafe-owner:${user.id}:${req.headers.get('cf-connecting-ip')}`,30,60000);return json(await cafeOwnership.setOwner(user,row.id,await body(req)));}
    if(m==='GET' && !a[1])return json({cafe:{...await ownerView(db,row),owner:row.owner_id?publicUser(await first(db,'SELECT * FROM users WHERE id=?',row.owner_id)):null,public:row.status==='active'?await cafeView(db,row):null}});
-   if(m==='PATCH' && !a[1]){const x=cleanCafe(await body(req));if((x.lat!=null || x.lng!=null) && x.map_x===undefined && x.map_y===undefined){const position=projectToMap(x.lat??row.lat,x.lng??row.lng);x.map_x=position.x;x.map_y=position.y;}await update(db,'cafes',row.id,{...x,updated_at:now()});return json({ok:true});}
-   if(a[1]==='visualization' && m==='PUT'){const x=await body(req);if(!['not_started','in_progress','ready'].includes(x.status))fail(400,'bad_request','Invalid visualization status');const current=parse(row.visualization,{});const layout=x.layout?sanitizeLayout(x.layout):current.layout || null;if(x.status==='ready' && !layout)fail(400,'bad_request','Ready visualization needs layout');const visualization={...current,status:x.status,layout,notes:typeof x.notes==='string'?x.notes.slice(0,2000):current.notes || '',generator:'manual',updated_at:now()};await update(db,'cafes',row.id,{visualization:JSON.stringify(visualization),updated_at:now()});return json({visualization});}
-   if(a[1]==='status' && m==='POST'){const x=await body(req);if(!SETUP_STATUSES.includes(x.status))fail(400,'bad_request','Invalid status');if(x.status==='active' && row.data_mode==='live' && row.map_x==null)fail(422,'missing_location','Map location required');await secureBatch([['UPDATE cafes SET status=?,updated_at=? WHERE id=?',x.status,now(),row.id],['INSERT INTO status_history(cafe_id,from_status,to_status,note,actor_id,at) VALUES(?,?,?,?,?,?)',row.id,row.status,x.status,String(x.note || '').slice(0,500),user.id,now()]]);return json({ok:true,status:x.status});}
+   if(m==='PATCH' && !a[1]){
+    const input=await body(req),location=cafeLocation(input,row,fail),x={...cleanCafe(input),...location};
+    if(Object.keys(location).length || x.data_mode!==undefined){
+     if(row.status==='active' && (hasGps(row) || x.data_mode==='live' && row.data_mode!=='live'))requireCafeLocation({...row,...x},fail);
+     await secureBatch([[`UPDATE cafes SET ${Object.keys(x).map(key=>key+'=?').join(',')},updated_at=? WHERE ${CAFE_LOCATION_MATCH}`,...Object.values(x),now(),...cafeLocationValues(row)],CAFE_LOCATION_CHANGED]);
+    }else await update(db,'cafes',row.id,{...x,updated_at:now()});
+    return json({ok:true});
+   }
+   if(a[1]==='visualization' && m==='PUT'){
+    const x=await body(req,VISUALIZATION_BODY_LIMIT);
+    if(!['not_started','in_progress','ready'].includes(x.status))fail(400,'bad_request','Invalid visualization status');
+    const latest=await first(db,'SELECT visualization FROM cafes WHERE id=?',row.id);
+    if(!latest)fail(404,'not_found','Cafe not found');
+    const current=parse(latest.visualization,{});
+    const layout=resolveVisualizationLayout(x.layout,current.layout,message=>fail(400,'bad_request',message));
+    if(x.status==='ready' && !layout)fail(400,'bad_request','Ready visualization needs layout');
+    const visualization={...current,status:x.status,layout,notes:typeof x.notes==='string'?x.notes.slice(0,2000):current.notes || '',generator:'manual',updated_at:now()};
+    await secureBatch([
+     ['UPDATE cafes SET visualization=?,updated_at=? WHERE id=? AND visualization IS ?',JSON.stringify(visualization),now(),row.id,latest.visualization],
+     ["SELECT json(CASE WHEN changes()=1 THEN '{}' ELSE 'visualization_changed' END)"]
+    ]);
+    return json({visualization});
+   }
+   if(a[1]==='status' && m==='POST'){const x=await body(req);if(!SETUP_STATUSES.includes(x.status))fail(400,'bad_request','Invalid status');if(x.status==='active' && row.status!=='active')requireCafeLocation(row,fail);await secureBatch([[`UPDATE cafes SET status=?,updated_at=? WHERE ${CAFE_LOCATION_MATCH}`,x.status,now(),...cafeLocationValues(row)],CAFE_LOCATION_CHANGED,['INSERT INTO status_history(cafe_id,from_status,to_status,note,actor_id,at) VALUES(?,?,?,?,?,?)',row.id,row.status,x.status,String(x.note || '').slice(0,500),user.id,now()]]);return json({ok:true,status:x.status});}
   }
   const suggest=routeId(p,/^\/api\/v1\/admin\/cafes\/([^/]+)\/visualization\/suggest$/);
   if(suggest && m==='POST'){const cafe=await first(db,'SELECT * FROM cafes WHERE id=?',suggest[0]);if(!cafe)fail(404,'not_found','Cafe not found');const app=await first(db,'SELECT form FROM applications WHERE cafe_id=? LIMIT 1',cafe.id);return json({suggestion:await ruleBasedProvider.suggest({cafe,form:parse(app?.form,{})})});}
@@ -234,11 +285,16 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  }
  fail(404,'not_found','Endpoint not available');
 }
+// Reject a stale location or activation write if another request changed the row.
+const CAFE_LOCATION_MATCH='id=? AND status=? AND data_mode=? AND lat IS ? AND lng IS ? AND map_x IS ? AND map_y IS ?';
+const cafeLocationValues=row=>[row.id,row.status,row.data_mode,row.lat,row.lng,row.map_x,row.map_y];
+const CAFE_LOCATION_CHANGED=["SELECT json(CASE WHEN changes()=1 THEN '{}' ELSE 'location_changed' END)"];
+
 async function updateWithAuthorization(db,table,key,x,actor,scope) {const keys=Object.keys(x);if(keys.length)await authorizedBatch({batch:entries=>batch(db,entries)},fail,actor,scope==='owner'?key:null,scope,[[`UPDATE ${table} SET ${keys.map(k=>`${k}=?`).join(',')} WHERE id=?`,...Object.values(x),key]]);}
 function cleanCafe(x) {
  const out={};const text={name:80,category:40,district:40,address:200,hours:20,phone:30,contact_name:80,email:200,description:1000};
  for(const [k,max]of Object.entries(text))if(k in x){if(typeof x[k]!=='string' || x[k].length>max || (k==='hours' && !parseHours(x[k])))fail(422,'validation_failed','Invalid '+k);out[k]=x[k].trim();}
- for(const [k,min,max,int]of [['lat',-90,90],['lng',-180,180],['map_x',0,1000],['map_y',0,680],['total_seats',1,2000,true],['sort_order',0,100000,true]])if(k in x){if(x[k]!==null && (!Number.isFinite(x[k]) || x[k]<min || x[k]>max || (int&&!Number.isInteger(x[k]))))fail(422,'validation_failed','Invalid '+k);out[k]=x[k];}
+ for(const [k,min,max,int]of [['total_seats',1,2000,true],['sort_order',0,100000,true]])if(k in x){if(x[k]!==null && (!Number.isFinite(x[k]) || x[k]<min || x[k]>max || (int&&!Number.isInteger(x[k]))))fail(422,'validation_failed','Invalid '+k);out[k]=x[k];}
  if('data_mode'in x){if(!['demo','live'].includes(x.data_mode))fail(422,'validation_failed','Invalid data mode');out.data_mode=x.data_mode;}
  if('tags'in x){if(!Array.isArray(x.tags)||!x.tags.every(t=>typeof t==='string'&&t.length<=30))fail(422,'validation_failed','Invalid tags');out.tags=JSON.stringify(x.tags.slice(0,10));}
  if('demo'in x){if(x.demo!==null && (typeof x.demo!=='object'||Array.isArray(x.demo)))fail(422,'validation_failed','Invalid demo');out.demo=x.demo===null?null:JSON.stringify(x.demo);}
@@ -273,7 +329,7 @@ export class AppBackend extends DurableObject {
    const deviceMutation=req.method!=='GET'?/^\/api\/v1\/admin\/devices\/([^/]+)/.exec(p):null;
    const previous=deviceMutation?await first(this.env.DB,'SELECT cafe_id FROM devices WHERE id=?',decodeURIComponent(deviceMutation[1])):null;
    const response=await handle(req,this.env,this.historyCache,this.profiles,this.ctx);
-   if(req.method!=='GET' && response.ok && !/^\/api\/v1\/(?:(?:owner|admin)\/)?cafes\/[^/]+\/(?:menu|inventory|reviews|ratings|promotions)(?:\/|$)/.test(p)){if(previous)this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,previous.cafe_id)).catch(()=>{}));this.generation++;this.cache.clear();const cafe=/^\/api\/v1\/(?:admin\/|owner\/)?cafes\/([^/]+)/.exec(p)?.[1];if(cafe){const id=decodeURIComponent(cafe);await this.profiles.invalidate(id);this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,id)).catch(()=>{}));}}
+   if(req.method!=='GET' && response.ok && !/^\/api\/v1\/(?:(?:owner|admin)\/)?cafes\/[^/]+\/(?:menu|inventory|reviews|ratings|promotions)(?:\/|$)/.test(p)){if(previous)this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,previous.cafe_id)).catch(()=>{}));this.generation++;this.cache.clear();const cafe=/^\/api\/v1\/(?:admin\/|owner\/)?cafes\/([^/]+)/.exec(p)?.[1];if(cafe){const id=decodeURIComponent(cafe);await this.profiles.invalidate(id);this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,id,true)).catch(()=>{}));}}
    return response;
   }catch(e){if(isQuotaError(e))this.quotaUntil=Date.now()+900000;return error(e);}
  }

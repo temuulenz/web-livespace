@@ -2,18 +2,30 @@ import { SUPER_ADMIN_SELECT } from '../services/user-access.mjs';
 // Accounts, sessions and favourites.
 import { readJson, sendJson, HttpError, notFound } from '../lib/http.mjs';
 import { hashPassword, verifyPassword, validateCredentials, publicUser, requireUser, newId, SESSION_COOKIE } from '../lib/auth.mjs';
-import { now } from '../lib/db.mjs';
+import { now, transaction } from '../lib/db.mjs';
 
 // Shared by regular and café-owner registration.
-export async function createUser(db, { email, password, name }, role) {
-  if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) throw new HttpError(409, 'email_taken', 'Энэ и-мэйлээр бүртгэл үүссэн байна. Нэвтэрнэ үү.', { email: 'Бүртгэлтэй и-мэйл' });
+export async function createUser(db, { email, password, name }, role, onCreate) {
+  const checkEmail = () => {
+    if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) {
+      throw new HttpError(409, 'email_taken', 'Энэ и-мэйлээр бүртгэл үүссэн байна. Нэвтэрнэ үү.', { email: 'Бүртгэлтэй и-мэйл' });
+    }
+  };
+  checkEmail();
+  const passwordHash = await hashPassword(password);
   const user = { id: newId('usr'), email, name, role, created_at: now() };
-  db.prepare('INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(user.id, email, await hashPassword(password), name, role, user.created_at);
-  return user;
+  return transaction(db, () => {
+    checkEmail();
+    db.prepare('INSERT INTO users (id, email, password_hash, name, role, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(user.id, email, passwordHash, name, role, user.created_at);
+    onCreate?.(user);
+    return user;
+  });
 }
 
-export function register(router, { db, sessions, limit }) {
+export function register(router, { db, sessions, limit, config }) {
   router.post('/api/v1/auth/register', async ctx => {
+    if (!config.publicRegistrationEnabled) throw new HttpError(403, 'registration_disabled', 'Contact LiveSpace to create an account');
     limit(`register:${ctx.ip}`, 10, 3600 * 1000);
     const input = validateCredentials(await readJson(ctx));
     const user = await createUser(db, input, 'user');

@@ -1,5 +1,7 @@
 # Phase 7.2 local architecture work
 
+> Historical record. The configurations referenced here are unsupported for current recovery. Use the [R2-aware recovery procedure](R2_MEDIA_RUNBOOK.md#rollback).
+
 The BrewFlow PDF and docs/TESTING.md are absent from this checkout. This review uses the supplied requirements and existing Cloudflare/sensor testing guides; tutorial-specific conformance cannot be verified. No production changes, remote resource creation, Git operations, or Phase 11 business features are authorized.
 
 ## A — baseline audit

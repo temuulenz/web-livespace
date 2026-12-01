@@ -1,9 +1,11 @@
 import {authorizedWrite} from '../lib/authorized-write.mjs';
 // Café-owner dashboard data. Owners only ever see their own cafés.
 import { readJson, sendJson, notFound, HttpError } from '../lib/http.mjs';
-import { requireRole, SESSION_COOKIE } from '../lib/auth.mjs';
+import { requireRole, SESSION_COOKIE, newId } from '../lib/auth.mjs';
 import { json, now } from '../lib/db.mjs';
 import { parseHours } from '../../js/live/levels.js';
+import { APPLICATION_PHOTO_LIMIT } from '../../shared/partnership.mjs';
+import { decodePhoto } from '../services/uploads.mjs';
 import { deviceStatus } from '../services/sensor-state.mjs';
 
 export function ownerCafeView({ db, config, cafes }, row) {
@@ -27,7 +29,7 @@ export function ownerCafeView({ db, config, cafes }, row) {
 }
 
 export function register(router, deps) {
-  const { db } = deps;
+  const { db, config, uploads, limit, cafes, hub } = deps;
   const ownerOnly = requireRole('owner', 'admin');
 
   router.get('/api/v1/owner/cafes', ctx => {
@@ -43,14 +45,48 @@ export function register(router, deps) {
     if (!row) throw notFound('Кафе олдсонгүй');
     const body = await readJson(ctx);
     const next = {};
-    for (const [key, max] of [['hours', 20], ['phone', 30], ['contact_name', 80], ['description', 1000]]) {
+    for (const [key, max] of [['hours', 20], ['phone', 30], ['contact_name', 80], ['description', 1000], ['address', 200], ['district', 40]]) {
       if (body[key] == null) continue;
       if (typeof body[key] !== 'string' || body[key].length > max) throw new HttpError(422, 'validation_failed', 'Маягтаа шалгана уу', { [key]: `${max} тэмдэгтээс ихгүй` });
       next[key] = body[key].trim();
     }
     if (next.hours && !parseHours(next.hours)) throw new HttpError(422, 'validation_failed', 'Маягтаа шалгана уу', { hours: 'Цагийг 08:00–22:00 хэлбэрээр оруулна уу' });
     if (Object.keys(next).length) authorizedWrite(db,ctx.user,row.id,'owner',()=>db.prepare(`UPDATE cafes SET ${Object.keys(next).map(k => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...Object.values(next), now(), row.id));
-    sendJson(ctx.res, 200, { cafe: ownerCafeView(deps, db.prepare('SELECT * FROM cafes WHERE id = ?').get(row.id)) });
+    const updated = cafes.get(row.id);
+    if (updated.status === 'active' && Object.keys(next).length) hub.broadcast('cafe', cafes.publicCafe(updated));
+    sendJson(ctx.res, 200, { cafe: ownerCafeView(deps, updated) });
+  });
+
+  router.post('/api/v1/owner/cafes/:id/application-photos', async ctx => {
+    ownerOnly(ctx);
+    const cafeId = ctx.params.id;
+    const app = db.prepare(`SELECT a.id FROM applications a JOIN cafes c ON c.id=a.cafe_id
+      WHERE c.id=? AND c.owner_id=? ORDER BY a.created_at,a.id LIMIT 1`).get(cafeId, ctx.user.id);
+    if (!app) throw notFound('Application not found');
+    limit(`application-photo:${ctx.user.id}`, 15, 60000);
+    const count = db.prepare('SELECT COUNT(*) AS total, COALESCE(MAX(position),-1) AS last FROM application_photos WHERE application_id=?');
+    const checkCapacity = ({ total }) => {
+      if (total >= APPLICATION_PHOTO_LIMIT) throw new HttpError(409, 'photo_limit', 'An application can have at most four photos');
+    };
+    checkCapacity(count.get(app.id));
+    const body = await readJson(ctx, 4 * Math.ceil(config.maxPhotoBytes / 3) + 2048, { respondOnLimit: true });
+    if (Object.keys(body).some(key => key !== 'image')) throw new HttpError(422, 'validation_failed', 'Invalid image fields');
+    const photo = decodePhoto(body.image, config.maxPhotoBytes);
+    const id = newId('pho'), file = await uploads.save(app.id, id, photo);
+    let position;
+    try {
+      authorizedWrite(db, ctx.user, cafeId, 'owner', () => {
+        const state = count.get(app.id);
+        checkCapacity(state);
+        position = state.last + 1;
+        db.prepare('INSERT INTO application_photos(id,application_id,file,mime,size,position,created_at) VALUES(?,?,?,?,?,?,?)')
+          .run(id, app.id, file, photo.mime, photo.buffer.length, position, now());
+      });
+    } catch (error) {
+      await uploads.remove(file);
+      throw error;
+    }
+    sendJson(ctx.res, 201, { id, mime: photo.mime, size: photo.buffer.length, position, url: `/api/v1/files/photos/${id}` });
   });
 
   // Application photographs: visible to the café's owner and to admins only.

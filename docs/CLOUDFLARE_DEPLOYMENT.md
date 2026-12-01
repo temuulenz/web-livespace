@@ -46,7 +46,7 @@ The signed-in dashboard confirmed **Free / $0 / Current plan** in account `9e525
 
 The existing Worker `livespace` is deployed as version **`d7bb9048-7a60-4fca-8ef6-f8ed48287041`** at **https://livespace.temuulenbayarjargal.workers.dev**. D1 `livespace` was created only after verifying the empty resource list; UUID **`40e181a5-4058-4f82-bdf2-e26c79392056`**, region WEUR. This UUID and account ID are pinned in [configuration](../wrangler.jsonc). All four remote migrations, INSERT OR IGNORE demo seed and private INSERT-only admin bootstrap succeeded. Both SQLite DO classes/bindings deployed successfully. No paid service was enabled.
 
-The old public frontend was downloaded into `.artifacts/production-before/2026-11-15T19-23-41.351Z/assets` (47 known public assets). The former version was `7f8beb8f-ecc3-4288-980a-ad4e0cc09fba`. Retain this backup for the prepared frontend recovery below. It contains public files only, not D1 data.
+The old public frontend was downloaded into `.artifacts/production-before/2026-11-15T19-23-41.351Z/assets` (47 known public assets). The former version was `7f8beb8f-ecc3-4288-980a-ad4e0cc09fba`. Retain this backup as evidence of the earlier static deployment. It contains public files only, not D1 data.
 
 The available Wrangler OAuth token still cannot query billing/GitHub Builds APIs (403), but the authenticated dashboard inspection resolved that access blocker. Do not mistake those CLI limitations for a failed account verification.
 
@@ -167,7 +167,7 @@ History queries, latest-state window views and many live cafes can amplify row r
 
 Before deploying, record the current Worker version and export any existing D1 database using `npx wrangler d1 export livespace --remote --output /private/path/livespace-before.sql`. Keep that export private. Code rollback does not roll back D1 or Durable Object migrations.
 
-Use the dashboard deployment rollback or `npx wrangler rollback RECORDED_VERSION_ID --name livespace` after checking compatibility. Cloudflare restricts rollbacks across Durable Object migrations; the first introduction of this class can prevent rollback directly to the former static-only version. Retain a frontend-only forward-recovery build that preserves the new DO binding/migration history, rather than deleting the namespace or production data. Stop devices during recovery. Existing D1 schema changes are additive; do not run destructive down-migrations.
+Verify the candidate against the current bindings and media schema using the [R2-aware version rollback procedure](R2_MEDIA_RUNBOOK.md#rollback). Where Cloudflare rejects version rollback across a Durable Object lifecycle change, use an approved forward fix with the current bindings.
 
 The untouched local fallback remains `HOST=0.0.0.0 PORT=8080 npm start` with its own local SQLite data; it is a rehearsal fallback, not a production dependency. D1 data does not automatically appear in that local database.
 
@@ -184,16 +184,9 @@ The directory is mode 0700 and the file mode 0600. Open it locally in a private 
 
 The separate `LS-SIM-DEMO-001` at I is explicitly simulated. Only explicitly simulated verification readings were persisted during smoke testing; no real physical readings were manufactured. The phone has not yet connected. The demo simulator is stopped, so its status can be offline while history remains available.
 
-## Prepared frontend recovery command
+## Historical recovery configurations
 
-After stopping sensor clients, use the dry-run-verified [recovery configuration](../wrangler.recovery.jsonc):
-
-```bash
-npx wrangler deploy --config wrangler.recovery.jsonc
-```
-
-This is a forward recovery to the same Worker with the backed-up public assets. It preserves D1, DO bindings/classes and migration history, while returning 503 for new backend requests so the frontend uses its static fallback. It does **not** delete production data. Existing sensor connections should be stopped before recovery. The backup directory must still exist locally. To restore the full backend afterward, run `npx wrangler deploy` with the normal configuration. Direct rollback to the pre-DO version can be restricted by Cloudflare's migration compatibility checks; do not delete namespaces to bypass them.
-
+The old static snapshot and Phase 7.2 feature shutdown configs are unsupported. Their build hooks now stop deployment. Their historical settings are retained in [the static recovery config](../wrangler.recovery.jsonc) and [the Phase 7.2 recovery config](../wrangler.phase72-recovery.jsonc). Use the [current R2-aware recovery procedure](R2_MEDIA_RUNBOOK.md#rollback).
 
 ### Observed resource snapshot
 
@@ -201,14 +194,32 @@ After the first two verification runs, Wrangler reported D1 size **168 kB**, **1
 
 ## Phase 7.2 deployment preparation (not deployed)
 
-Review [the current architecture and rollout gates](CLOUDFLARE_ARCHITECTURE.md), [regression report](PHASE7_2_REPORT.md), and [capacity assumptions](FREE_TIER_CAPACITY.md) before using earlier deployment commands. New D1 migrations 0006–0008 are additive; never reseed or replace existing data. BrowserRoom and AnalyticsAggregator add SQLite DO class migrations that must remain in cumulative deployment/recovery history. R2 and KV bindings are intentionally absent, and their flags plus analytics remain off. Creating optional resources, applying remote migrations and deploying each require explicit authorization. The historical recovery config is not a compatible Phase 7.2 rollback package. wrangler.phase72-recovery.jsonc provides a locally dry-run feature shutdown using current code and cumulative DO migrations; it is not a code rollback. Preserve any later-approved R2 read binding, and prepare a reviewed code rollback package before rollout. This documentation is not deployment approval.
+The [Phase 7.2 report](PHASE7_2_REPORT.md) records the earlier local rollout. Durable Object class migrations must remain cumulative, and production D1, R2 and any approved KV bindings must remain attached. The current [architecture and rollout gates](CLOUDFLARE_ARCHITECTURE.md) describe the production target.
 
 ## Phase 12 R2 production deployment and recovery
 
 Production media reads use the private R2 binding. The default Wrangler configuration enables R2 and leaves media maintenance off for production builds. The development configuration and `npm run cf:dev` keep R2 disabled. Review the production build and its bindings before enabling automatic deployments. Check the active version before running older deployment or recovery commands.
 
-Use the frozen R2 version `5d5a74ec-08bf-4be0-9a1a-0aa297d07e23` for immediate recovery. It keeps R2 delivery active and returns 503 for public media mutations. The reviewed writable version is `f6ca7055-405b-4d55-9734-d7cee4d7ba20`. Keep the production D1 database, private bucket, and cumulative Durable Object migrations attached when switching versions.
+The frozen R2 version `5d5a74ec-08bf-4be0-9a1a-0aa297d07e23` and writable version `f6ca7055-405b-4d55-9734-d7cee4d7ba20` are historical evidence. Verify the current deployment, bindings and target compatibility at recovery time using the [R2 rollback procedure](R2_MEDIA_RUNBOOK.md#rollback).
 
 Legacy binary cleanup uses the authenticated Super Admin migration route in maintenance mode. Verify the exact rows, destination objects, and backup before removing payloads. The application-photo path deletes only the corresponding row from the binary-only `photo_bytes` table. The menu and historical paths clear only the `bytes` column. D1 still holds image references, ordering, and metadata.
 
 Keep the checksum-verified pre-cleanup D1 export outside Git in a restricted directory. Restore it into a separate SQLite database and check integrity, foreign keys, and media hashes. If a binary must be recovered, restore only the verified payload to its original image ID after checking the current image and object references. Insert a missing application payload or fill a still-null menu or historical payload. Leave existing bytes and newer references intact. A whole-database restore would rewind unrelated production changes.
+
+## Phase 13.5 trial configuration and templates
+
+### Approved manual rollout
+
+1. Review the branch diff and resolve the E2E assertion approval. Confirm automatic deployments remain disabled in the source integration and Cloudflare dashboard. Record the active Worker version and validate a retained recovery version against the [R2 rollback procedure](R2_MEDIA_RUNBOOK.md#rollback). Plan an R2-aware forward fix if no compatible version is retained.
+2. Verify the production account and Worker `livespace`, the existing D1 and R2 bindings, Images and all cumulative Durable Object classes. Confirm `LS_R2_MEDIA_ENABLED=1`, the approved maintenance mode and both registration flags at `0`. Record any approved `TEMPLATES` binding. Verify production separately from local fixtures.
+3. After explicit approval for production access, back up D1 to a restricted location and inspect `d1_migrations` and the pending list for the production database: `npx wrangler d1 migrations list livespace --remote --config wrangler.jsonc`. The historical `0015_r2_media.sql` was renamed unchanged to `0017_r2_media.sql`; `0018` and `0019` add optimization and gallery mappings. The earlier, distinct `0015_platform_settings.sql` has no current runtime consumer. Historical `0016_cafe_photos.sql` is represented by idempotent migration `0020_historical_gallery_schema.sql`. If an older R2 migration name is recorded and current R2 schema migrations are listed as pending, stop for ledger and schema reconciliation.
+4. Apply the approved additive pending migrations only after confirming the ledger matches the schema. When the pending list contains only `0020`, use `npx wrangler d1 migrations apply livespace --remote --config wrangler.jsonc` following explicit mutation approval. Preserve existing rows, triggers, indexes, R2 objects and the D1 ledger. Never seed production.
+5. After explicit release approval, deploy the reviewed Worker manually with `wrangler.jsonc`. Verify readiness, existing public gallery/menu URLs, a private application URL with authorized and anonymous requests, scheduled-open state without sensor data, trial signup denial, and existing login. Use read-only production checks where possible. Verify a representative Android v1 device’s normal ACK and replay behavior through approved existing telemetry. Record the deployed version and leave automatic deployments disabled.
+
+### TEMPLATES provisioning after separate approval
+
+1. Confirm the signed-in production account matches `account_id` in `wrangler.jsonc`. Run `npx wrangler kv namespace list --config wrangler.jsonc` to find an existing approved namespace. If none exists and resource creation is approved, run `npx wrangler kv namespace create TEMPLATES --config wrangler.jsonc --no-update-config`.
+2. Add the returned production ID as `{"binding":"TEMPLATES","id":"RETURNED_NAMESPACE_ID"}` in the production `kv_namespaces` array. Keep the existing development namespace in its own account. Preserve other bindings and flag values. Verify with local KV emulation before manual rollout.
+3. After approval to deploy the binding, check that public `GET /api/v1/templates` returns `source: "kv"` and the built-ins. Verify an anonymous create is denied. After separate approval for the test write, use an admin session to `POST /api/v1/admin/templates` with an unused smoke-test ID and a valid minimal template. Verify the template in the list, then delete it with `DELETE /api/v1/admin/templates/:id` and verify its absence. Allow time for KV propagation. Keep the namespace attached to compatible recovery versions. Until provisioning, built-ins stay available and mutations return 503.
+
+A Worker rollback changes code, traffic, and version bindings while retaining D1, R2 and KV data. Keep migration `0020` applied during rollback. See the [recovery checklist](R2_MEDIA_RUNBOOK.md#rollback).

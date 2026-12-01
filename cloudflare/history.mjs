@@ -1,3 +1,4 @@
+import { HISTORY_SAMPLE_FILTER, HOURLY_REPORT_DEVICE } from '../shared/hourly-cafe-report.mjs';
 import { APIError as HttpError, first, all } from './core.mjs';
 import { SENSOR_ID } from '../server/lib/telemetry-schema.mjs';
 
@@ -21,11 +22,11 @@ export function createSensorHistory(db, config) {
     if (query.device_id && !SENSOR_ID.test(query.device_id)) throw new HttpError(422, 'invalid_device', 'Invalid device ID');
     return { source, interval, limit, from: new Date(from).toISOString(), to: new Date(to).toISOString(), deviceId: query.device_id || null };
   }
-  async function read(cafeId, query = {}, { privateView = false } = {}) {
+  async function read(cafeId, query = {}, { privateView = false, aggregatesOnly = false } = {}) {
     const o = options(query);
     // A count from overlapping cameras cannot be summed or treated as one series.
     // Default to a single latest reporting device for this cafe/source/range.
-    const devices = o.deviceId ? [] : await all(db, "SELECT id FROM devices WHERE cafe_id=?", cafeId);
+    const devices = aggregatesOnly || o.deviceId ? [] : await all(db, "SELECT id FROM devices WHERE cafe_id=?", cafeId);
     const candidates = o.deviceId ? [] : (await Promise.all(devices.map(async d => {
       const args=[d.id,cafeId,o.source,o.from,o.to];
       // Two bounded seeks preserve preference for a device with people samples.
@@ -36,10 +37,12 @@ export function createSensorHistory(db, config) {
         WHERE device_id=? AND cafe_id=? AND data_source=? AND message_id IS NOT NULL AND ts>=? AND ts<?
         ORDER BY ts DESC,id DESC LIMIT 1`,...args);
     }))).filter(Boolean).sort((a,b)=>Number(b.observed_people!=null)-Number(a.observed_people!=null) || b.ts.localeCompare(a.ts) || b.id-a.id);
-    const deviceId=o.deviceId || candidates[0]?.device_id;
+    const deviceId = aggregatesOnly
+      ? (await first(db, HOURLY_REPORT_DEVICE, cafeId, o.source, o.from, o.to, o.source === 'simulated' ? 1 : 0, config.sensorStaleAfterSec))?.device_id
+      : o.deviceId || candidates[0]?.device_id;
     const where = 'cafe_id = ? AND data_source = ? AND device_id = ? AND message_id IS NOT NULL AND ts >= ? AND ts < ?';
     const args = [cafeId, o.source, deviceId || '', o.from, o.to];
-    const readings = await all(db, `SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`, ...args, o.limit);
+    const readings = aggregatesOnly ? [] : await all(db, `SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`, ...args, o.limit);
     const seconds = o.interval * 60, cadence = config.sensorExpectedIntervalSec;
     const rows = await all(db, `SELECT CAST(unixepoch(ts) / ? AS INTEGER) * ? AS bucket,
       COUNT(*) AS totalSamples, COUNT(observed_people) AS sampleCount,
@@ -47,13 +50,7 @@ export function createSensorHistory(db, config) {
       AVG(CASE WHEN noise_calibrated = 1 THEN noise_db END) AS averageCalibratedDbSpl,
       COUNT(CASE WHEN noise_calibrated = 1 THEN noise_db END) AS calibratedNoiseSamples,
       COUNT(DISTINCT CASE WHEN observed_people IS NOT NULL THEN CAST((unixepoch(ts) % ?) / ? AS INTEGER) END) AS coveredSlots
-      FROM measurements WHERE ${where} AND is_test = ?
-      AND unixepoch(ts) IS NOT NULL AND unixepoch(received_at, 'subsec') - unixepoch(ts, 'subsec') BETWEEN -60 AND ?
-      AND (observed_people IS NULL OR (typeof(observed_people) = 'integer' AND observed_people BETWEEN 0 AND 10000))
-      AND (occupancy_confidence IS NULL OR occupancy_confidence BETWEEN 0 AND 1)
-      AND (noise_dbfs IS NULL OR noise_dbfs BETWEEN -160 AND 0)
-      AND (noise_rms IS NULL OR noise_rms BETWEEN 0 AND 1)
-      AND (noise_db IS NULL OR (noise_calibrated = 1 AND noise_db BETWEEN 0 AND 140))
+      FROM measurements WHERE ${where} AND ${HISTORY_SAMPLE_FILTER}
       GROUP BY bucket ORDER BY bucket`, seconds, seconds, seconds, cadence, ...args, o.source === 'simulated' ? 1 : 0, config.sensorStaleAfterSec);
     return {
       source: o.source, intervalMinutes: o.interval, since: o.from, until: o.to, timezone: 'Asia/Ulaanbaatar',

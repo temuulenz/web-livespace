@@ -10,7 +10,7 @@ export const ADMIN = { email: 'admin@livespace.test', password: 'admin-password-
 
 export async function startServer(overrides = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'livespace-test-'));
-  const config = loadConfig({ LS_DATA_DIR: dataDir, LS_ADMIN_EMAIL: ADMIN.email, LS_ADMIN_PASSWORD: ADMIN.password }, { port: 0, ...overrides });
+  const config = loadConfig({ LS_DATA_DIR: dataDir, LS_ADMIN_EMAIL: ADMIN.email, LS_ADMIN_PASSWORD: ADMIN.password }, { port: 0, publicRegistrationEnabled: true, ownerSelfRegistrationEnabled: true, ...overrides });
   const app = await createApp(config);
   const { port } = await app.listen(0, '127.0.0.1');
   const origin = `http://127.0.0.1:${port}`;

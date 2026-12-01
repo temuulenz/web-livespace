@@ -5,7 +5,7 @@ import { sendJson, notFound } from '../lib/http.mjs';
 export const API_VERSION = '1';
 
 // The compact live payload pushed over SSE and returned by the polling endpoint.
-export const liveUpdate = cafe => ({ id: cafe.id, open: cafe.open, opens: cafe.opens, status_text: cafe.status_text ?? null, occ: cafe.occ, sound: cafe.sound, wifi: cafe.wifi, mbps: cafe.mbps, live: cafe.live });
+export const liveUpdate = cafe => ({ id: cafe.id, lat: cafe.lat, lng: cafe.lng, x: cafe.x, y: cafe.y, open: cafe.open, opens: cafe.opens, status_text: cafe.status_text ?? null, occ: cafe.occ, sound: cafe.sound, wifi: cafe.wifi, mbps: cafe.mbps, live: cafe.live });
 
 export function register(router, { db, config, cafes, hub }) {
   router.get('/api/v1/ready',async ctx=>{const ok=await databaseReady({first:(q)=>db.prepare(q).get()});sendJson(ctx.res,ok?200:503,readinessPayload(ok));});

@@ -1,3 +1,4 @@
+import { HISTORY_SAMPLE_FILTER, HOURLY_REPORT_DEVICE } from '../../shared/hourly-cafe-report.mjs';
 import { HttpError } from '../lib/http.mjs';
 import { SENSOR_ID } from '../lib/telemetry-schema.mjs';
 
@@ -21,15 +22,17 @@ export function createSensorHistory(db, config) {
     if (query.device_id && !SENSOR_ID.test(query.device_id)) throw new HttpError(422, 'invalid_device', 'Invalid device ID');
     return { source, interval, limit, from: new Date(from).toISOString(), to: new Date(to).toISOString(), deviceId: query.device_id || null };
   }
-  function read(cafeId, query = {}, { privateView = false } = {}) {
+  function read(cafeId, query = {}, { privateView = false, aggregatesOnly = false } = {}) {
     const o = options(query);
     // A count from overlapping cameras cannot be summed or treated as one series.
     // Default to a single latest reporting device for this cafe/source/range.
-    const deviceId = o.deviceId || db.prepare(`SELECT device_id FROM measurements WHERE cafe_id = ? AND data_source = ?
+    const deviceId = aggregatesOnly
+      ? (db.prepare(HOURLY_REPORT_DEVICE).get(cafeId, o.source, o.from, o.to, o.source === 'simulated' ? 1 : 0, config.sensorStaleAfterSec))?.device_id
+      : o.deviceId || db.prepare(`SELECT device_id FROM measurements WHERE cafe_id = ? AND data_source = ?
       AND message_id IS NOT NULL AND ts >= ? AND ts < ? ORDER BY observed_people IS NOT NULL DESC, ts DESC, id DESC LIMIT 1`).get(cafeId, o.source, o.from, o.to)?.device_id;
     const where = 'cafe_id = ? AND data_source = ? AND device_id = ? AND message_id IS NOT NULL AND ts >= ? AND ts < ?';
     const args = [cafeId, o.source, deviceId || '', o.from, o.to];
-    const readings = db.prepare(`SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`).all(...args, o.limit);
+    const readings = aggregatesOnly ? [] : db.prepare(`SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`).all(...args, o.limit);
     const seconds = o.interval * 60, cadence = config.sensorExpectedIntervalSec;
     const rows = db.prepare(`SELECT CAST(unixepoch(ts) / ? AS INTEGER) * ? AS bucket,
       COUNT(*) AS totalSamples, COUNT(observed_people) AS sampleCount,
@@ -37,13 +40,7 @@ export function createSensorHistory(db, config) {
       AVG(CASE WHEN noise_calibrated = 1 THEN noise_db END) AS averageCalibratedDbSpl,
       COUNT(CASE WHEN noise_calibrated = 1 THEN noise_db END) AS calibratedNoiseSamples,
       COUNT(DISTINCT CASE WHEN observed_people IS NOT NULL THEN CAST((unixepoch(ts) % ?) / ? AS INTEGER) END) AS coveredSlots
-      FROM measurements WHERE ${where} AND is_test = ?
-      AND unixepoch(ts) IS NOT NULL AND unixepoch(received_at, 'subsec') - unixepoch(ts, 'subsec') BETWEEN -60 AND ?
-      AND (observed_people IS NULL OR (typeof(observed_people) = 'integer' AND observed_people BETWEEN 0 AND 10000))
-      AND (occupancy_confidence IS NULL OR occupancy_confidence BETWEEN 0 AND 1)
-      AND (noise_dbfs IS NULL OR noise_dbfs BETWEEN -160 AND 0)
-      AND (noise_rms IS NULL OR noise_rms BETWEEN 0 AND 1)
-      AND (noise_db IS NULL OR (noise_calibrated = 1 AND noise_db BETWEEN 0 AND 140))
+      FROM measurements WHERE ${where} AND ${HISTORY_SAMPLE_FILTER}
       GROUP BY bucket ORDER BY bucket`).all(seconds, seconds, seconds, cadence, ...args, o.source === 'simulated' ? 1 : 0, config.sensorStaleAfterSec);
     return {
       source: o.source, intervalMinutes: o.interval, since: o.from, until: o.to, timezone: 'Asia/Ulaanbaatar',

@@ -61,8 +61,47 @@ test('history endpoints enforce ownership, role, active/live cafe visibility and
     for (const query of ['source=all', 'interval=7', 'limit=1.5', 'limit=999999', 'since=yesterday', 'since=2020-01-01T00:00:00Z', 'device_id=../../private']) {
       assert.equal((await server.client().get('/api/v1/cafes/A/sensor-history?' + query)).status, 422, query);
     }
-    const empty = (await server.client().get('/api/v1/cafes/A/sensor-history')).data;
+    const reportPath='/api/v1/owner/cafes/A/report';
+    const previousDay = (await owner.get(reportPath+'?range=yesterday')).data;
+    assert.equal(previousDay.timezone, 'Asia/Ulaanbaatar');
+    assert.equal(previousDay.since.slice(11), '16:00:00.000Z');
+    assert.equal(Date.parse(previousDay.until) - Date.parse(previousDay.since), 86_400_000);
+    assert.equal(previousDay.status, 'no_data');
+    const stamp = new Date(Date.parse(previousDay.since) + 2 * 3600000).toISOString();
+    const put = server.app.deps.db.prepare(`INSERT INTO measurements
+      (cafe_id, device_id, ts, received_at, raw, message_id, data_source, is_test, observed_people)
+      VALUES ('A',?,?,?,'{}',?,?,?,?)`);
+    await admin.post('/api/v1/admin/devices',{id:'report-device',cafe_id:'A'});
+    for (const [source, value, received] of [
+      ['real', 4, stamp], ['real', 8, stamp], ['simulated', 90, stamp],
+      ['real', 100, new Date(Date.parse(stamp) + 3600000).toISOString()]
+    ]) put.run('report-device', stamp, received, randomUUID(), source, source === 'simulated' ? 1 : 0, value);
+    await admin.post('/api/v1/admin/devices',{id:'late-device',cafe_id:'A'});
+    const later = new Date(Date.parse(stamp)+3600000).toISOString();
+    put.run('late-device', later, new Date(Date.parse(later)+3600000).toISOString(), randomUUID(), 'real', 0, 999);
+    const real = (await owner.get(reportPath+'?range=yesterday')).data;
+    assert.deepEqual(real.hours.map(hour => [hour.localHour,hour.averageObservedPeople,hour.sampleCount]), [[2,6,2]]);
+    assert.deepEqual(real.busiestHour, real.hours[0]);
+    assert.equal((await owner.get(reportPath+'?range=yesterday&source=simulated')).data.busiestHour.averageObservedPeople,90);
+    assert.equal((await owner.get(reportPath+'?range=month')).status,422);
+    assert.equal((await stranger.get(reportPath)).status,404);
+    const future = new Date(Date.now() + 3600000).toISOString();
+    const empty = (await server.client().get('/api/v1/cafes/A/sensor-history?since='+future+'&until='+new Date(Date.parse(future)+3600000).toISOString())).data;
     assert.deepEqual(empty.aggregates, []); assert.deepEqual(empty.readings, []);
     assert.equal(empty.source, 'real');
   } finally { await server.stop(); }
+});
+
+
+test('owner report calendar starts at Ulaanbaatar midnight, including the midnight instant', async () => {
+  const { hourlyReportRange } = await import('../shared/hourly-cafe-report.mjs');
+  const midnight = '2026-12-01T16:00:00.000Z';
+  const fail = (...args) => { throw new Error(args.join(' ')); };
+  const at = range => hourlyReportRange({ range }, fail, Date.parse(midnight));
+  assert.equal(at('today').since, midnight);
+  assert.equal(at('today').until, midnight);
+  assert.equal(at('yesterday').since, '2026-11-30T16:00:00.000Z');
+  assert.equal(at('yesterday').until, midnight);
+  assert.equal(at('week').since, '2026-11-25T16:00:00.000Z');
+  assert.equal(at('week').until, midnight);
 });

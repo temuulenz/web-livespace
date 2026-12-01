@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test';
 import { ADMIN, startServer, tinyJpeg } from './support/server.mjs';
 import { getCafes } from '../js/cafes.js';
 import { validateMeasurement } from '../server/lib/sensor-schema.mjs';
-import { noiseLevel, wifiLevel, openState } from '../js/live/levels.js';
+import { noiseLevel, wifiLevel, openState, ulaanbaatarMinutes } from '../js/live/levels.js';
 
 let server;
 before(async () => { server = await startServer(); });
@@ -62,7 +62,7 @@ test('guests browse freely; favourites need an account and persist across logins
 
 test('café owner: application → owner account → dashboard; admin workflow → public café → live sensor data', async () => {
   const guest = server.client();
-  const missing = await guest.post('/api/v1/applications', application({ photos: [tinyJpeg()], hours: '8am' }));
+  const missing = await guest.post('/api/v1/applications', application({ photos: Array(5).fill(tinyJpeg()), hours: '8am' }));
   assert.equal(missing.status, 422);
   assert.ok(missing.data.error.details.photos && missing.data.error.details.hours);
   const fake = await guest.post('/api/v1/applications', application({ photos: [tinyJpeg(), tinyJpeg(), 'data:image/png;base64,' + Buffer.from('not a png').toString('base64')] }));
@@ -131,7 +131,7 @@ test('café owner: application → owner account → dashboard; admin workflow �
 
   let live = (await guest.get(`/api/v1/cafes/${cafeId}`)).data.cafe;
   assert.equal(live.live.mode, 'none');
-  assert.equal(live.open, false);
+  assert.equal(live.open, openState(live.hours, ulaanbaatarMinutes()).open);
   assert.equal(live.status_text, 'Бодит хэмжилт хараахан ирээгүй');
 
   // Listen to the live stream while the device reports.
@@ -229,4 +229,74 @@ test('levels: noise, Wi-Fi and opening hours', () => {
   assert.deepEqual(openState('08:00–22:00', 23 * 60), { open: false, opens: 'Маргааш 08:00' });
   assert.equal(openState('10:00–00:00', 23 * 60 + 30).open, true);
   assert.equal(openState('18:00-02:00', 60).open, true, 'after midnight');
+});
+
+test('trial registration, GPS activation, owner edits and later private application photos', async () => {
+  const trial = await startServer({ publicRegistrationEnabled: false, ownerSelfRegistrationEnabled: false, maxPhotoBytes: 1024 });
+  try {
+    const guest = trial.client(), admin = trial.client(), owner = trial.client();
+    const credentials = { email: 'trial-owner@example.invalid', password: 'trial-owner-123' };
+    const prefix = '/api/v1';
+    const register = await guest.post(prefix+'/auth/register', credentials);
+    assert.equal(register.status, 403);
+    assert.equal(register.data.error.code, 'registration_disabled');
+    assert.equal((await guest.get('/')).headers.get('permissions-policy'), 'camera=(), microphone=(), geolocation=(self)');
+    await admin.post(prefix+'/auth/login', ADMIN);
+    const invalid = await guest.post(prefix+'/applications', application({ lat: 91 }));
+    assert.equal(invalid.status, 422);
+    const submitted = await guest.post(prefix+'/applications', application({
+      email: undefined, description: undefined, category: undefined, photos: [], lat: null, lng: null
+    }));
+    assert.equal(submitted.status, 201);
+    const { cafe_id: id, claim_token } = submitted.data;
+    assert.equal((await guest.post(prefix+'/auth/register-owner', { ...credentials, claim_token })).data.error.code, 'registration_disabled');
+    assert.equal((await admin.post(prefix+'/auth/reauthenticate', { password: ADMIN.password })).status, 200);
+    assert.equal((await admin.post(prefix+'/admin/users', { ...credentials, role: 'owner', name: 'Trial owner' })).status, 201);
+    assert.equal((await owner.post(prefix+'/auth/login', credentials)).status, 200);
+    assert.equal((await owner.post(prefix+'/applications/claim', { claim_token })).status, 200);
+    const manage = prefix+'/admin/cafes/'+id, own = prefix+'/owner/cafes/'+id;
+    assert.equal((await admin.post(manage+'/status', { status: 'active' })).data.error.code, 'missing_location');
+    assert.equal((await admin.patch(manage, { lat: 47.91 })).status, 422);
+    assert.equal((await admin.patch(manage, { lat: 47.91, lng: 106.921, map_x: 0, map_y: 0, hours: '00:00–23:59' })).status, 200);
+    assert.equal((await admin.post(manage+'/status', { status: 'active' })).status, 200);
+    assert.equal((await admin.patch(manage, { lat: null, lng: null })).status, 422);
+    const view = (await guest.get(prefix+'/cafes/'+id)).data.cafe;
+    assert.deepEqual([view.lat, view.lng, view.x, view.y, view.open, view.live.mode], [47.91, 106.921, 520, 454, openState(view.hours, ulaanbaatarMinutes()).open, 'none']);
+    assert.equal((await admin.patch(manage, { lng: 106.922 })).status, 200);
+    assert.equal((await guest.get(prefix+'/live')).data.updates.find(cafe => cafe.id===id).lng, 106.922);
+    const edited = (await owner.patch(own, { address: ' Updated ', district: 'Хан-Уул' })).data.cafe;
+    assert.deepEqual([edited.address, edited.district, edited.category, edited.description, edited.email], ['Updated', 'Хан-Уул', 'Кафе', '', '']);
+    assert.equal((await guest.get(prefix+'/cafes/'+id)).data.cafe.lng, 106.922);
+    assert.equal((await owner.patch(prefix+'/owner/cafes/A', { address: 'Other' })).status, 404);
+    assert.equal((await owner.get(own+'/report?range=week')).data.status, 'no_data');
+    assert.equal((await owner.get(prefix+'/owner/cafes/A/report')).status, 404);
+    const append = own+'/application-photos';
+    assert.equal((await guest.post(append, { image: tinyJpeg() })).status, 401);
+    assert.equal((await owner.post(append, { image: 'invalid' })).status, 422);
+    const oversized = await owner.post(append, { image: 'x'.repeat(5000) });
+    assert.equal(oversized.status, 413);
+    assert.equal(oversized.data.error.code, 'payload_too_large');
+    for (let i=0; i<4; i++) {
+      const saved = await owner.post(append, { image: tinyJpeg() });
+      assert.equal(saved.status, 201);
+      assert.equal(saved.data.position, i);
+      assert.equal((await owner.get(saved.data.url)).headers.get('cache-control'), 'private, no-store');
+      assert.equal((await guest.get(saved.data.url)).status, 401);
+    }
+    assert.equal((await owner.post(append, { image: tinyJpeg() })).status, 409);
+  } finally { await trial.stop(); }
+});
+
+
+test('opted-in owner signup creates only the account that wins the claim', async () => {
+  const trial = await startServer({ seedDemo: false, publicRegistrationEnabled: false });
+  try {
+    const submitted = await trial.client().post('/api/v1/applications', application({ photos: [] }));
+    assert.equal(submitted.status, 201);
+    const results = await Promise.all(['a','b'].map(id => trial.client().post('/api/v1/auth/register-owner', {
+      email: 'claim-'+id+'@example.invalid', password: 'trial-owner-123', claim_token: submitted.data.claim_token
+    })));
+    assert.equal(results.filter(result=>result.status===201).length, 1);
+    assert.equal(trial.app.deps.db.prepare("SELECT COUNT(*) n FROM users WHERE email LIKE 'claim-%@example.invalid'").get().n, 1);
+  } finally { await trial.stop(); }
 });

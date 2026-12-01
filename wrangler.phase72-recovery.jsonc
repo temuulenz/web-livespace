@@ -1,4 +1,6 @@
 {
+  // UNSUPPORTED historical configuration. Use the reviewed R2-aware recovery procedure.
+  // The build command deliberately rejects use of this configuration.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "livespace",
   "account_id": "9e5256db4932b2064ca5982039f4e121",
@@ -17,7 +19,7 @@
     ]
   },
   "build": {
-    "command": "node scripts/cloudflare-assets.mjs"
+    "command": "node -e \"throw Error('Unsupported recovery configuration. See docs/R2_MEDIA_RUNBOOK.md')\""
   },
   "d1_databases": [
     {
