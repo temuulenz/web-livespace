@@ -1,7 +1,8 @@
+import {SESSION_SELECT} from '../server/services/user-access.mjs';
 import {readMediaUpload,withMediaUpload} from './media-upload.mjs';
 import {optimizeUpload} from './media-optimization.mjs';
-import {all,body,fail,first,id,json,now,sha} from './core.mjs';
-import {deliverMedia,invalidateMedia,selectMediaVariant} from './media.mjs';
+import {all,body,fail,first,id,json,now,session,sha} from './core.mjs';
+import {assertCurrentMedia,deliverMedia,invalidateMedia,selectMediaVariant} from './media.mjs';
 import {activate,assertWritable,audit,bucket,changed,decodeUpload,deleteRetired,discardStage,
   IMAGE_JSON_LIMIT,ownerAssertion,ownerBatch,ownerScope,r2Enabled,stageObject,uploadLimit} from './r2-media.mjs';
 
@@ -15,21 +16,36 @@ export async function cafeMediaRoute(req,env,user,ctx,limit) {
   const read=m==='GET'||m==='HEAD';
   const visible=scopeName || await first(db,"SELECT id FROM cafes WHERE id=? AND status='active'",cafe);
   if(!visible) fail(404,'not_found','Cafe not found');
-  if(scopeName==='admin/' && !(user?.role==='admin' && user.is_super_admin)) fail(403,'forbidden','Permission denied');
-  const scope=scopeName && await ownerScope(db,cafe,user);
+  const privateScope=actor=>{
+    if(scopeName==='admin/' && !(actor?.role==='admin' && actor.is_super_admin)) fail(403,'forbidden','Permission denied');
+    return ownerScope(db,cafe,actor);
+  };
+  const scope=scopeName && await privateScope(user);
+  const reauthorize=scopeName ? async()=>privateScope(await session(db,req)) : undefined;
   const base='/api/v1/'+(scopeName||'')+'cafes/'+encodeURIComponent(cafe)+'/images';
   if(read && (!kind || (kind==='gallery'&&!imageId))) {
     const images=await all(db,`SELECT i.id,i.kind,i.position,i.mime,i.object_key
-      FROM cafe_images i JOIN r2_media_objects r USING(object_key)
+      FROM cafe_images i JOIN r2_media_objects r ON r.object_key=i.object_key AND r.cafe_id=i.cafe_id
       WHERE r.state='active' AND i.cafe_id=? AND (? IS NULL OR i.kind=?) ORDER BY i.kind,i.position,i.id`,cafe,kind??null,kind??null);
+    if(reauthorize) await reauthorize();
     return json({images:images.map(({object_key,...i})=>({...i,version:sha(object_key),url:base+'/'+i.kind+(i.kind==='gallery'?'/'+i.id:'')}))});
   }
-  const current=kind && (kind==='cover' || imageId) && await first(db,`SELECT i.*,r.sha256,r.size FROM cafe_images i
-    JOIN r2_media_objects r USING(object_key) WHERE r.state='active' AND i.cafe_id=? AND i.kind=? AND (? IS NULL OR i.id=?)`,
-    cafe,kind,imageId??null,imageId??null);
+  const findImage=(verifyActor=false)=>first(db,`SELECT i.*,r.sha256,r.size FROM cafe_images i
+    JOIN r2_media_objects r ON r.object_key=i.object_key AND r.cafe_id=i.cafe_id
+    WHERE r.state='active' AND i.cafe_id=? AND i.kind=? AND (? IS NULL OR i.id=?)
+      ${!scopeName?"AND EXISTS(SELECT 1 FROM cafes f WHERE f.id=i.cafe_id AND f.status='active')":''}
+      ${verifyActor?`AND EXISTS(SELECT 1 FROM (${SESSION_SELECT}) actor JOIN cafes f ON f.id=i.cafe_id
+        WHERE ${scopeName==='admin/'?"actor.role='admin' AND actor.is_super_admin":
+          "(actor.role='admin' AND actor.is_super_admin) OR (actor.role IN ('owner','admin') AND f.owner_id=actor.id)"})`:''}`,
+    cafe,kind,imageId??null,imageId??null,...(verifyActor?[user.session_token_hash,now()]:[]));
+  const current=kind && (kind==='cover' || imageId) && await findImage();
   if(read) {
     if(!current) fail(404,'not_found','Image not found');
-    return deliverMedia(req,env,ctx,await selectMediaVariant(req,env,current),!scopeName);
+    return deliverMedia(req,env,ctx,await selectMediaVariant(req,env,current),!scopeName,async()=>{
+      const latest=await findImage(!!scopeName);
+      if(!latest && reauthorize) await reauthorize();
+      assertCurrentMedia(current,latest);
+    });
   }
   if(!scope || !kind || !['POST','PUT','DELETE'].includes(m)
     || (m==='POST' && (kind!=='gallery'||imageId))

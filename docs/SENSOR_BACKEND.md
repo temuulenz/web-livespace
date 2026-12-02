@@ -21,7 +21,7 @@ Android / virtual sensor
 
 ```bash
 npm ci
-npm run create-admin -- admin@example.mn 'a long local password'
+npm run create-admin -- admin@example.mn
 npm start
 ```
 

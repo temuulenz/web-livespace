@@ -97,9 +97,11 @@ The backend contract and simulator are verified. Physical Android capture, calib
 
 ```bash
 npm ci
-npm run create-admin -- dev@example.invalid "replace-with-a-local-password"
+npm run create-admin -- dev@example.invalid
 npm start
 ```
+
+The admin setup prompts for a hidden password. Automation can supply one password line on standard input with `--password-stdin`.
 
 Open [localhost:8080](http://127.0.0.1:8080/) and use `#admin` for the dashboard. The server seeds demo cafés on first run. Use disposable local data for tests. [Local architecture and configuration](docs/ARCHITECTURE.md)
 

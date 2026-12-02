@@ -51,24 +51,48 @@ export async function invalidateMedia(req,ctx,key) {
 export async function selectMediaVariant(req,env,photo) {
   if(new URL(req.url).searchParams.get('variant')!=='thumbnail') return photo;
   const thumbnail=photo.object_key&&await first(env.DB,
-    "SELECT object_key,size,sha256 FROM r2_media_objects WHERE parent_key=? AND state='active'",photo.object_key);
+    "SELECT object_key,size,sha256 FROM r2_media_objects WHERE parent_key=? AND cafe_id=? AND state='active'",photo.object_key,photo.cafe_id);
   if(!thumbnail) fail(404,'not_found','Thumbnail not found');
   return {...thumbnail,mime:'image/webp'};
 }
 
-// Call only after resolving current publication and the active version in D1.
-export async function deliverMedia(req,env,ctx,photo,isPublic) {
+export function assertCurrentMedia(expected,current) {
+  if(!current || current.id!==expected.id || current.object_key!==expected.object_key
+      || current.sha256!==expected.sha256 || current.mime!==expected.mime)
+    fail(404,'not_found','Image not found');
+}
+
+async function verifyBeforeDelivery(reauthorize,body) {
+  try {await reauthorize();}
+  catch(error) {
+    // Cache bodies may be teed. Cancellation must not wait on another consumer.
+    void body?.cancel().catch(()=>{});
+    throw error;
+  }
+}
+
+// Resolve publication and the active version before accessing shared cache or R2.
+export async function deliverMedia(req,env,ctx,photo,isPublic,reauthorize) {
   const descriptor={...photo,visibility:isPublic?'public':'private'};
   const etag='"'+photo.sha256+'"';
-  if(mediaMatches(req,etag)) return mediaResponse(req,descriptor,{etag});
+  if(mediaMatches(req,etag)) {
+    await verifyBeforeDelivery(reauthorize);
+    return mediaResponse(req,descriptor,{etag});
+  }
   const cache=isPublic && ctx ? globalThis.caches?.default : null;
-  const key=cache && cacheRequest(req,photo.object_key);
+  const key=cache && cacheRequest(req,photo.object_key,photo.cafe_id);
   const saved=cache && await cache.match(key).catch(()=>null);
-  if(saved?.headers.get('etag')===etag && Number(saved.headers.get('content-length'))===photo.size && saved.body) return mediaResponse(req,descriptor,{
-    body:saved.body,etag,size:photo.size
-  });
+  if(saved?.headers.get('etag')===etag && Number(saved.headers.get('content-length'))===photo.size && saved.body) {
+    await verifyBeforeDelivery(reauthorize,saved.body);
+    return mediaResponse(req,descriptor,{body:saved.body,etag,size:photo.size});
+  }
+  void saved?.body?.cancel().catch(()=>{});
   const object=await (req.method==='HEAD'?headObject:readObject)(env,photo.object_key);
-  if(object.size!==photo.size || object.httpMetadata?.contentType!==photo.mime || object.customMetadata?.sha256!==photo.sha256) fail(503,'media_unavailable','Image storage temporarily unavailable');
+  if(object.size!==photo.size || object.httpMetadata?.contentType!==photo.mime || object.customMetadata?.sha256!==photo.sha256) {
+    void object.body?.cancel().catch(()=>{});
+    unavailable();
+  }
+  await verifyBeforeDelivery(reauthorize,object.body);
   if(cache && req.method==='GET') {
     const cacheable=new Response(object.body,{headers:{
       'Cache-Control':'public, max-age=86400','Content-Type':photo.mime,

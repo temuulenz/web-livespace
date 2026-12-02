@@ -4,7 +4,7 @@
 
 ## Direct Wi-Fi quick start (no USB or ADB)
 
-1. On the server computer, install dependencies with `npm ci`, create an admin with `npm run create-admin -- EMAIL PASSWORD`, then start `HOST=0.0.0.0 PORT=8080 npm start`.
+1. On the server computer, install dependencies with `npm ci`, create an admin with `npm run create-admin -- EMAIL` and its hidden password prompt, then start `HOST=0.0.0.0 PORT=8080 npm start`.
 2. Put the computer and phone on the same private Wi-Fi, allow TCP 8080 from that LAN in the computer's firewall, and use the computer's LAN IPv4 address (for example `192.168.1.240`; this was the host address checked on 2026-11-16). Guest-network client isolation must be disabled or use a Wi-Fi network that permits clients to communicate.
 3. Open `http://192.168.1.240:8080/api/v1/health` in the phone browser. An `ok: true` response verifies Wi-Fi reachability before configuring the Android app. Replace the example IP with the computer's actual IP; localhost on the phone is the phone itself.
 4. In the website admin Devices tab, register `LS-NOTE4-001`, assign the intended cafe, choose kind `sensor`, and leave test mode off for physical observations. Copy the one-time token. Register the virtual sensor separately as kind `simulator`; never share its token with the real phone.

@@ -10,10 +10,19 @@ export const id = prefix => `${prefix}_${crypto.randomUUID().replaceAll('-', '')
 export const parse = (x, fallback = null) => { try { return x == null ? fallback : JSON.parse(x); } catch { return fallback; } };
 export class APIError extends Error { constructor(status, code, message, details) { super(message); Object.assign(this,{status,code,details}); } }
 export const fail = (status,code,message,details) => { throw new APIError(status,code,message,details); };
+export function rateLimited(retryAfter) {
+ const limit=new APIError(429,'rate_limited','Too many requests');
+ limit.retryAfter=retryAfter;
+ throw limit;
+}
 export const json = (body, status=200, headers={}) => Response.json(body,{status,headers:{'Cache-Control':'no-store',...securityHeaders,...headers}});
 export const isQuotaError = e => /7500|daily.*(?:read|writ)|(?:read|writ).*limit.*exceed/i.test(String(e?.message || '')+' '+String(e?.cause?.message || ''));
 export const unavailable = () => json({error:{code:'d1_quota_exhausted',message:'Temporary service interruption. Please try again later.'}},503,{'Retry-After':'900'});
-export const error = e => isQuotaError(e) ? unavailable() : json({error:{code:e.code || 'internal',message:e.status ? e.message : 'Internal server error',...(e.details ? {details:e.details}: {})}},e.status || 500);
+export function error(e) {
+ if(isQuotaError(e))return unavailable();
+ if(e instanceof APIError)return json({error:{code:e.code,message:e.message,...(e.details?{details:e.details}:{})}},e.status,e.retryAfter?{'Retry-After':String(e.retryAfter)}:{});
+ return json({error:{code:'internal',message:'Internal server error'}},500);
+}
 async function measured(operation){const start=performance.now();try{return recordD1(await operation(),start);}catch(e){d1Metrics.failures++;throw e;}}
 export const first=async(db,sql,...args)=>(await measured(()=>db.prepare(sql).bind(...args).all())).results[0]||null;
 export const all=async(db,sql,...args)=>(await measured(()=>db.prepare(sql).bind(...args).all())).results;
@@ -21,11 +30,30 @@ export const run=(db,sql,...args)=>measured(()=>db.prepare(sql).bind(...args).ru
 export const batch=(db,entries)=>measured(()=>db.batch(entries.map(([sql,...args])=>db.prepare(sql).bind(...args))));
 export async function body(req, limit=65536) {
   if (!/^application\/json\b/i.test(req.headers.get('content-type') || '')) fail(415,'unsupported_media_type','Content-Type must be application/json');
+  if (Number(req.headers.get('content-length')) > limit) {
+    void req.body?.cancel().catch(()=>{});
+    fail(413,'payload_too_large','Request too large');
+  }
   const reader=req.body?.getReader(); if(!reader) return {};
   const chunks=[]; let size=0;
-  while(true) { const {done,value}=await reader.read(); if(done) break; size+=value.byteLength; if(size>limit){await reader.cancel();fail(413,'payload_too_large','Request too large');} chunks.push(value); }
+  try {
+    while(true) {
+      const {done,value}=await reader.read();
+      if(done) break;
+      size+=value.byteLength;
+      if(size>limit){
+        void reader.cancel().catch(()=>{});
+        fail(413,'payload_too_large','Request too large');
+      }
+      chunks.push(value);
+    }
+  } catch(e) {
+    if(e instanceof APIError) throw e;
+    fail(400,'bad_request','Incomplete request body');
+  } finally { reader.releaseLock(); }
   const bytes=new Uint8Array(size); let i=0; for(const chunk of chunks){bytes.set(chunk,i); i+=chunk.length;}
-  try { const value=JSON.parse(new TextDecoder().decode(bytes)); if(!value || typeof value!=='object' || Array.isArray(value)) throw 0; return value; } catch {fail(400,'bad_request','Malformed JSON object');}
+  try { const value=JSON.parse(new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes)); if(!value || typeof value!=='object' || Array.isArray(value)) throw 0; return value; } catch {fail(400,'bad_request','Malformed JSON object');}
+
 }
 const derive=promisify(scrypt);
 export async function hashPassword(password) {

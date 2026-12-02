@@ -83,6 +83,22 @@ test('administrators maintain the menu of any café (items and photos); another 
     assert.deepEqual((await owner.get(base + '/products')).data.items.map(i => i.name), ['Латте (том)']);
     assert.equal((await other.get(base + '/products')).status, 404);
     assert.equal((await other.post(base + '/categories', { name: 'X' })).status, 404);
+    const imagePath = `${base}/products/${product.data.item.id}/image`;
+    const etag = (await owner.get(imagePath)).headers.get('etag');
+    assert.equal((await other.get(imagePath, { 'If-None-Match': etag })).status, 404);
+    const uploads = server.app.deps.uploads, read = uploads.read;
+    const originalOwner = db.prepare('SELECT owner_id FROM cafes WHERE id=?').get(cafe).owner_id;
+    uploads.read = async file => {
+      const data = await read(file);
+      db.prepare("UPDATE cafes SET owner_id=(SELECT id FROM users WHERE email='other@menu.test') WHERE id=?").run(cafe);
+      return data;
+    };
+    try { assert.equal((await owner.get(imagePath, { 'If-None-Match': etag })).status, 404); }
+    finally {
+      uploads.read = read;
+      db.prepare('UPDATE cafes SET owner_id=? WHERE id=?').run(originalOwner, cafe);
+    }
+    assert.equal((await owner.get(imagePath, { 'If-None-Match': etag })).status, 304);
     // Promotions are not part of this change: still the owner's only.
     assert.equal((await admin.get(`/api/v1/owner/cafes/${cafe}/promotions`)).status, 404);
     assert.equal((await owner.get(`/api/v1/owner/cafes/${cafe}/promotions`)).status, 200);

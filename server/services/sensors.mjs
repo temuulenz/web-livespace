@@ -6,6 +6,7 @@ import { liveUpdate } from '../routes/public.mjs';
 
 export function createSensorService({ db, config, hub, cafes }) {
   const byToken = db.prepare('SELECT * FROM devices WHERE token_hash = ? AND revoked_at IS NULL AND enabled = 1');
+  const byId = db.prepare('SELECT * FROM devices WHERE id = ? AND revoked_at IS NULL AND enabled = 1');
   const receipt = db.prepare('SELECT * FROM sensor_receipts WHERE device_id = ? AND message_id = ?');
   const insert = db.prepare(`INSERT INTO measurements (
     cafe_id, device_id, ts, received_at, is_test, raw, message_id, data_source,
@@ -17,6 +18,14 @@ export function createSensorService({ db, config, hub, cafes }) {
     const match = /^Bearer (lsd_[A-Za-z0-9_-]{1,128})$/.exec(authorization || '');
     const device = match && byToken.get(sha256(match[1]));
     if (!device) throw new HttpError(401, 'invalid_device_token', 'Unknown or revoked device token');
+    return device;
+  }
+  function authenticateConnection(assigned) {
+    const device = byId.get(assigned.id);
+    if (!device || device.token_hash !== assigned.token_hash) throw new HttpError(401, 'invalid_device_token', 'Unknown or revoked device token');
+    if (device.cafe_id !== assigned.cafe_id || source(device) !== source(assigned)) {
+      throw new HttpError(403, 'device_assignment_changed', 'Device assignment changed; reconnect');
+    }
     return device;
   }
   function ingest(device, input) {
@@ -76,5 +85,5 @@ export function createSensorService({ db, config, hub, cafes }) {
     return db.prepare(`DELETE FROM measurements WHERE message_id IS NOT NULL AND received_at < ?
       AND id NOT IN (SELECT id FROM sensor_latest_readings)`).run(cutoff).changes;
   }
-  return { authenticate, ingest, publish, source, setStatus, retain };
+  return { authenticate, authenticateConnection, ingest, publish, source, setStatus, retain };
 }

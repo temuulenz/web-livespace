@@ -1,3 +1,5 @@
+import { createWindowLimiter } from '../../shared/rate-limit.mjs';
+import { isIP } from 'node:net';
 import { accessUser, SESSION_SELECT, rejectPublicPrivilegeFields } from '../services/user-access.mjs';
 // Passwords, sessions, roles and simple rate limiting.
 import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual, randomUUID } from 'node:crypto';
@@ -79,14 +81,21 @@ export function sameOrigin(ctx) {
   throw new HttpError(403, 'bad_origin', 'Cross-origin request rejected');
 }
 
-// Fixed-window limiter, in memory (one server process). Key by IP and purpose.
+export function clientAddress(req, trustProxy) {
+  const forwarded = trustProxy && req.headers['x-forwarded-for']?.split(',').at(-1).trim();
+  return (forwarded && isIP(forwarded) ? forwarded : req.socket.remoteAddress) || '';
+}
+
+export function rateLimited(retryAfter) {
+  const error = new HttpError(429, 'rate_limited', 'Хэт олон хүсэлт. Түр хүлээгээд дахин оролдоно уу.');
+  error.retryAfter = retryAfter;
+  throw error;
+}
+
 export function createRateLimiter() {
-  const buckets = new Map();
-  setInterval(() => { const t = Date.now(); for (const [key, b] of buckets) if (b.reset < t) buckets.delete(key); }, 60000).unref();
-  return function limit(key, max, windowMs) {
-    const t = Date.now();
-    let bucket = buckets.get(key);
-    if (!bucket || bucket.reset < t) { bucket = { count: 0, reset: t + windowMs }; buckets.set(key, bucket); }
-    if (++bucket.count > max) throw new HttpError(429, 'rate_limited', 'Хэт олон хүсэлт. Түр хүлээгээд дахин оролдоно уу.');
+  const retryAfter = createWindowLimiter();
+  return (key, max, windowMs) => {
+    const wait = retryAfter(key, max, windowMs);
+    if (wait) rateLimited(wait);
   };
 }

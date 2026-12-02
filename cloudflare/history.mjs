@@ -23,8 +23,8 @@ export function createSensorHistory(db, config) {
     if (query.device_id && !SENSOR_ID.test(query.device_id)) throw new HttpError(422, 'invalid_device', 'Invalid device ID');
     return { source, interval, limit, from: new Date(from).toISOString(), to: new Date(to).toISOString(), deviceId: query.device_id || null };
   }
-  async function read(cafeId, query = {}, { privateView = false, aggregatesOnly = false } = {}) {
-    const o = options(query);
+  async function read(cafeId, query = {}, { privateView = false, aggregatesOnly = false, selection = options(query) } = {}) {
+    const o = selection;
     // A count from overlapping cameras cannot be summed or treated as one series.
     // Default to a single latest reporting device for this cafe/source/range.
     let deviceId = o.deviceId;
@@ -72,5 +72,5 @@ export function createSensorHistory(db, config) {
       })
     };
   }
-  return { read };
+  return { read, options };
 }
