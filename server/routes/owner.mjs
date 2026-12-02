@@ -12,7 +12,10 @@ export function ownerCafeView({ db, config, cafes }, row) {
   const app = db.prepare('SELECT * FROM applications WHERE cafe_id = ? ORDER BY created_at LIMIT 1').get(row.id);
   const photos = app ? db.prepare('SELECT id, mime, size, position FROM application_photos WHERE application_id = ? ORDER BY position').all(app.id) : [];
   const devices = db.prepare('SELECT id, cafe_id, label, kind, is_test, enabled, connection_status, last_seen_at, last_status, revoked_at FROM devices WHERE cafe_id = ? AND revoked_at IS NULL').all(row.id)
-    .map(d => ({ ...d, is_test: !!d.is_test, enabled: !!d.enabled, status: deviceStatus(db, config, d), last_status: json(d.last_status), online: deviceStatus(db, config, d) === 'online' }));
+    .map(d => {
+      const status = deviceStatus(db, config, d);
+      return { ...d, is_test: !!d.is_test, enabled: !!d.enabled, status, last_status: json(d.last_status), online: status === 'online' };
+    });
   const history = db.prepare('SELECT from_status, to_status, note, at FROM status_history WHERE cafe_id = ? ORDER BY id').all(row.id);
   const visualization = json(row.visualization, { status: 'not_started' });
   return {

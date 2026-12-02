@@ -37,7 +37,8 @@ export const HISTORY_SAMPLE_FILTER = `is_test = ?
       AND (noise_dbfs IS NULL OR noise_dbfs BETWEEN -160 AND 0)
       AND (noise_rms IS NULL OR noise_rms BETWEEN 0 AND 1)
       AND (noise_db IS NULL OR (noise_calibrated = 1 AND noise_db BETWEEN 0 AND 140))`;
-export const HOURLY_REPORT_DEVICE = `SELECT device_id FROM measurements
+// Keep a quiet café's exact lookup out of the global source/time range.
+export const HOURLY_REPORT_DEVICE = `SELECT device_id FROM measurements INDEXED BY measurements_cafe_ts
   WHERE cafe_id=? AND data_source=? AND ts>=? AND ts<? AND message_id IS NOT NULL
     AND observed_people IS NOT NULL AND ${HISTORY_SAMPLE_FILTER}
   ORDER BY ts DESC,id DESC LIMIT 1`;

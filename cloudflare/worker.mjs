@@ -24,7 +24,7 @@ import { ingest } from './ingest.mjs';
 import { partner } from './partner.mjs';
 import { resolveVisualizationLayout, ruleBasedProvider, VISUALIZATION_BODY_LIMIT } from '../server/services/visualization.mjs';
 import { all, first, run, batch, json, error, fail, body, credentials, hashPassword, verifyPassword, publicUser, guard, session, isQuotaError, startSession, now, id, token, sha, parse, deviceAuth } from './core.mjs';
-import { cafeView as rawCafeView, liveUpdate, ownerView as rawOwnerView, ownerSafeView, deviceView as rawDeviceView } from './views.mjs';
+import { cafeView as rawCafeView, cafeCatalogue, ownerCatalogue, adminDeviceCounts, liveUpdate, ownerView as rawOwnerView, ownerSafeView, deviceView as rawDeviceView } from './views.mjs';
 import { hourlyReport, hourlyReportRange } from '../shared/hourly-cafe-report.mjs';
 import { createSensorHistory } from './history.mjs';
 import { SENSOR_ID } from '../server/lib/telemetry-schema.mjs';
@@ -100,7 +100,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  if(p==='/api/v1/config')return json({poll_interval_sec:Number(env.LS_POLL_INTERVAL_SEC || 10),stale_after_sec:900,sensor_stale_after_sec:staleAfterSec,sensor_expected_interval_sec:expectedIntervalSec,stream_enabled:false,browser_realtime:env.LS_BROWSER_REALTIME_ENABLED==='1'&&!!env.BROWSER_ROOMS});
  if(p==='/api/v1/stream')return json({error:{code:'polling_required',message:'Use /api/v1/live polling'}},503,{'Retry-After':'60'});
  if((p==='/api/v1/cafes' || p==='/api/v1/live') && m==='GET') {
-  const rows=await all(db,"SELECT * FROM cafes WHERE status='active' ORDER BY sort_order,created_at");const cafes=await Promise.all(rows.map(r=>cafeView(db,r)));
+  const rows=await all(db,"SELECT * FROM cafes WHERE status='active' ORDER BY sort_order,created_at");const cafes=await cafeCatalogue(db,rows,staleAfterSec);
   return json(p.endsWith('/live')?{updates:cafes.filter(c=>c.live.mode!=='demo').map(liveUpdate),server_time:now()}:{cafes,server_time:now()});
  }
  const profile=routeId(p,/^\/api\/v1\/cafes\/([^/]+)\/profile$/);
@@ -174,7 +174,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  }
  a=routeId(p,/^\/api\/v1\/(?:(owner|admin)\/)?cafes\/([^/]+)\/sensor-history$/);
  if(a && m==='GET') {
-  const [scope,cafeId]=a;const row=await first(db,'SELECT * FROM cafes WHERE id=?',cafeId);
+  const [scope,cafeId]=a;const row=await first(db,'SELECT id,owner_id,status,data_mode FROM cafes WHERE id=?',cafeId);
   if(scope==='admin')guard(user,'admin');else if(scope==='owner'){guard(user,'owner','admin');if(row && row.owner_id!==user.id && user.role!=='admin')fail(404,'not_found','Cafe not found');}
   else {limit(`history:${req.headers.get('cf-connecting-ip')}`,120,60000);if(row?.status!=='active' || row.data_mode!=='live')fail(404,'not_found','Cafe not found');}
   if(!row)fail(404,'not_found','Cafe not found');
@@ -206,7 +206,7 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   await authorize(await session(db,req));
   return json(hourlyReport(range,data));
  }
- if(p==='/api/v1/owner/cafes' && m==='GET'){guard(user,'owner','admin');const rows=await all(db,'SELECT * FROM cafes WHERE owner_id=? ORDER BY created_at',user.id);return json({cafes:await Promise.all(rows.map(async r=>ownerSafeView(await ownerView(db,r))))});}
+ if(p==='/api/v1/owner/cafes' && m==='GET'){guard(user,'owner','admin');const rows=await all(db,'SELECT * FROM cafes WHERE owner_id=? ORDER BY created_at',user.id);return json({cafes:await ownerCatalogue(db,rows,staleAfterSec)});}
  a=routeId(p,/^\/api\/v1\/owner\/cafes\/([^/]+)$/);
  if(a && m==='PATCH') {
   guard(user,'owner','admin');const row=await first(db,'SELECT * FROM cafes WHERE id=? AND owner_id=?',a[0],user.id);if(!row)fail(404,'not_found','Cafe not found');
@@ -219,8 +219,9 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   const secureRun=(q,...args)=>secureBatch([[q,...args]]);
   if(p==='/api/v1/admin/overview' && m==='GET') {
    const count=async(sql,...args)=>(await first(db,sql,...args)).n;
-   const devices=await all(db,'SELECT * FROM devices WHERE revoked_at IS NULL');const views=await Promise.all(devices.map(d=>deviceView(db,d)));
-   return json({cafes:await count('SELECT COUNT(*) n FROM cafes'),active:await count("SELECT COUNT(*) n FROM cafes WHERE status='active'"),pending_applications:await count("SELECT COUNT(*) n FROM applications a JOIN cafes c ON c.id=a.cafe_id WHERE c.status NOT IN ('active','rejected')"),owners:await count("SELECT COUNT(*) n FROM users WHERE role='owner'"),devices:devices.length,devices_online:views.filter(d=>d.online).length,measurements_24h:await count('SELECT COUNT(*) n FROM measurements WHERE received_at>?',new Date(Date.now()-86400000).toISOString()),stream_clients:0,config:{poll_interval_sec:10,stale_after_sec:900,device_offline_sec:600,visualization_provider:'manual'}});
+   const cafeCounts=await first(db,"SELECT COUNT(*) AS cafes,COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM cafes");
+   const deviceCounts=await adminDeviceCounts(db,staleAfterSec);
+   return json({...cafeCounts,pending_applications:await count("SELECT COUNT(*) n FROM applications a JOIN cafes c ON c.id=a.cafe_id WHERE c.status NOT IN ('active','rejected')"),owners:await count("SELECT COUNT(*) n FROM users WHERE role='owner'"),...deviceCounts,measurements_24h:await count('SELECT COUNT(*) n FROM measurements WHERE received_at>?',new Date(Date.now()-86400000).toISOString()),stream_clients:0,config:{poll_interval_sec:10,stale_after_sec:900,device_offline_sec:600,visualization_provider:'manual'}});
   }
   if(p==='/api/v1/admin/applications' && m==='GET')return json({applications:(await all(db,`SELECT a.id,a.cafe_id,a.created_at,a.form,a.owner_id IS NOT NULL has_owner,c.status,c.name,u.email owner_email,(SELECT COUNT(*) FROM application_photos p WHERE p.application_id=a.id) photo_count FROM applications a JOIN cafes c ON c.id=a.cafe_id LEFT JOIN users u ON u.id=a.owner_id ORDER BY a.created_at DESC`)).map(r=>({...r,has_owner:!!r.has_owner,form:parse(r.form,{})}))});
   if(p==='/api/v1/admin/cafes' && m==='GET')return json({cafes:await all(db,`SELECT c.*,u.email owner_email,(SELECT COUNT(*) FROM devices d WHERE d.cafe_id=c.id AND d.revoked_at IS NULL) device_count,(SELECT MAX(ts) FROM measurements m WHERE m.cafe_id=c.id) last_measurement_at,(SELECT id FROM applications a WHERE a.cafe_id=c.id LIMIT 1) application_id,json_extract(c.visualization,'$.status') visualization_status FROM cafes c LEFT JOIN users u ON u.id=c.owner_id ORDER BY sort_order,created_at`)});

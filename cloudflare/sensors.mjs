@@ -19,7 +19,10 @@ export class SensorGateway extends DurableObject {
  }
  async reserve(device,connection) {
   const sql=this.sql,t=Date.now();
-  sql.exec('CREATE TABLE IF NOT EXISTS admissions(device TEXT PRIMARY KEY,connection TEXT NOT NULL,expires INTEGER NOT NULL)');
+  if(!this.admissionsReady){
+   sql.exec('CREATE TABLE IF NOT EXISTS admissions(device TEXT PRIMARY KEY,connection TEXT NOT NULL,expires INTEGER NOT NULL)');
+   this.admissionsReady=true;
+  }
   sql.exec('DELETE FROM admissions WHERE expires<=?',t);
   const current=[...sql.exec('SELECT connection FROM admissions WHERE device=?',device)][0];
   if(!current && [...sql.exec('SELECT COUNT(*) n FROM admissions')][0].n>=500)return false;
@@ -57,8 +60,8 @@ export class SensorGateway extends DurableObject {
    if(this.quotaUntil>Date.now())throw new Error('D1 daily read limit exceeded');
    const d=await first(this.env.DB,'SELECT * FROM devices WHERE id=? AND enabled=1 AND revoked_at IS NULL',a.id);
    if(!d || d.token_hash!==a.hash || d.cafe_id!==a.cafe || source(d)!==a.source)fail(401,'device_assignment_changed','Device authorization changed');
-   const clock=Date.now();this.sql.exec('INSERT INTO rate_window(id,started,count) VALUES(1,?,1) ON CONFLICT(id) DO UPDATE SET started=CASE WHEN started<=?-60000 THEN ? ELSE started END,count=CASE WHEN started<=?-60000 THEN 1 ELSE count+1 END',clock,clock,clock,clock);
-   const rate=[...this.sql.exec('SELECT count FROM rate_window WHERE id=1')][0];
+   const clock=Date.now();
+   const [rate]=this.sql.exec('INSERT INTO rate_window(id,started,count) VALUES(1,?,1) ON CONFLICT(id) DO UPDATE SET started=CASE WHEN started<=?-60000 THEN ? ELSE started END,count=CASE WHEN started<=?-60000 THEN 1 ELSE count+1 END RETURNING count',clock,clock,clock,clock);
    if(rate.count>120)fail(429,'rate_limited','Too many messages');
    if(typeof message!=='string')fail(415,'json_only','JSON text required');
    if(new TextEncoder().encode(message).length>16384){ws.close(1009,'Message too large');return;}

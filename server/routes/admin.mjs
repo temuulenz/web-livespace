@@ -50,13 +50,14 @@ export function register(router, deps) {
   router.get('/api/v1/admin/overview', ctx => {
     admin(ctx);
     const count = (sql, ...args) => db.prepare(sql).get(...args).n;
+    const cafeCounts = db.prepare("SELECT COUNT(*) AS cafes, COUNT(CASE WHEN status = 'active' THEN 1 END) AS active FROM cafes").get();
+    const devices = db.prepare('SELECT id, cafe_id, enabled, connection_status, last_seen_at FROM devices WHERE revoked_at IS NULL').all();
     sendJson(ctx.res, 200, {
-      cafes: count('SELECT COUNT(*) n FROM cafes'),
-      active: count("SELECT COUNT(*) n FROM cafes WHERE status = 'active'"),
+      ...cafeCounts,
       pending_applications: count("SELECT COUNT(*) n FROM cafes c JOIN applications a ON a.cafe_id = c.id WHERE c.status NOT IN ('active', 'rejected')"),
       owners: count("SELECT COUNT(*) n FROM users WHERE role = 'owner'"),
-      devices: count('SELECT COUNT(*) n FROM devices WHERE revoked_at IS NULL'),
-      devices_online: db.prepare('SELECT * FROM devices WHERE revoked_at IS NULL').all().filter(d => deviceStatus(db, config, d) === 'online').length,
+      devices: devices.length,
+      devices_online: devices.filter(d => deviceStatus(db, config, d) === 'online').length,
       measurements_24h: count('SELECT COUNT(*) n FROM measurements WHERE received_at > ?', new Date(Date.now() - 86400000).toISOString()),
       stream_clients: hub.size,
       config: { poll_interval_sec: config.pollIntervalSec, stale_after_sec: config.staleAfterSec, device_offline_sec: config.deviceOfflineSec, visualization_provider: customizer.provider }

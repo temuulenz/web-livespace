@@ -44,7 +44,7 @@ export class BrowserRoom extends DurableObject {
    const devices=needsPrivate?await all(this.env.DB,'SELECT * FROM devices WHERE cafe_id=? AND revoked_at IS NULL LIMIT 100',row.id):[];
    const diagnostics=(await Promise.all(devices.map(d=>deviceView(this.env.DB,d)))).map(d=>({id:d.id,status:d.status,last_seen_at:d.last_seen_at,last_status:d.last_status}));
    const revision=await first(this.env.DB,'SELECT revision FROM inventory_revisions WHERE cafe_id=?',row.id);
-   const current=this.bind(row.id),snapshot={inventory:{revision:revision?.revision||0,snapshot_url:`/api/v1/cafes/${encodeURIComponent(row.id)}/inventory`},version:(current?.version||0)+1,data:liveUpdate(view),diagnostics,privateReady:needsPrivate};
+   const snapshot={inventory:{revision:revision?.revision||0,snapshot_url:`/api/v1/cafes/${encodeURIComponent(row.id)}/inventory`},version:(state?.version||0)+1,data:liveUpdate(view),diagnostics,privateReady:needsPrivate};
    this.sql.exec('UPDATE room_state SET version=?,payload=?,at=? WHERE id=1',snapshot.version,JSON.stringify(snapshot),Date.now());return snapshot;
   })().finally(()=>this.refreshing=null);return this.refreshing;
  }
@@ -54,20 +54,23 @@ export class BrowserRoom extends DurableObject {
   this.sql.exec('UPDATE room_state SET at=0 WHERE id=1');
   if(!this.ctx.getWebSockets().length)return;
   const publicCafe=await first(this.env.DB,'SELECT id,status FROM cafes WHERE id=?',cafe),privateChecks=new Map();
+  let payload;
   for(const ws of this.ctx.getWebSockets()){try{
    const a=ws.deserializeAttachment();let row=publicCafe;
    if(a.scope!=='public'){const key=a.scope+':'+a.sessionHash;if(!privateChecks.has(key))privateChecks.set(key,this.authorized(a));row=await privateChecks.get(key);}
-   if(!row||row.status!=='active'){ws.close(1008,'Subscription authorization changed');continue;}ws.send(JSON.stringify(event));
+   if(!row||row.status!=='active'){ws.close(1008,'Subscription authorization changed');continue;}ws.send(payload??=JSON.stringify(event));
   }catch{try{ws.close(1011,'Delivery interrupted');}catch{}}}
  }
  // Trusted RPC only. No HTTP publish endpoint. Scheduling coalesces replay bursts.
  async publish(cafe,invalidate=false){
+  // Telemetry-only notifications have no snapshot to refresh in an empty room.
+  if(!invalidate&&!this.ctx.getWebSockets().length)return;
   this.bind(cafe);
   if(invalidate){
    if(this.refreshing)await this.refreshing.catch(()=>{});
    this.sql.exec('UPDATE room_state SET at=0 WHERE id=1 AND at<>0');
   }
-  if(!this.ctx.getWebSockets().length)return;const alarm=await this.ctx.storage.getAlarm();if(!alarm||alarm>Date.now()+500)await setMeasuredAlarm(this.ctx,this.sqlMetrics,Date.now()+500);}
+  if(invalidate&&!this.ctx.getWebSockets().length)return;const alarm=await this.ctx.storage.getAlarm();if(!alarm||alarm>Date.now()+500)await setMeasuredAlarm(this.ctx,this.sqlMetrics,Date.now()+500);}
  async alarm(){
   const sockets=this.ctx.getWebSockets();if(!sockets.length)return;
   try{
@@ -77,7 +80,13 @@ export class BrowserRoom extends DurableObject {
    const snapshot=row?await this.snapshot(row):null;
    // Private authorization is indexed and checked before every private delivery.
    // Public data is projected once per room, never once per browser.
-   for(const ws of sockets){try{const a=ws.deserializeAttachment();const allowed=a.scope==='public'?row?.status==='active':await this.authorized(a);if(!allowed){ws.close(1008,'Subscription authorization changed');continue;}ws.send(JSON.stringify(this.frame(snapshot,a)));}catch(e){if(isQuotaError(e))throw e;try{ws.close(1011,'Delivery interrupted');}catch{}}}
+   let publicFrame,privateFrame;
+   for(const ws of sockets){try{
+    const a=ws.deserializeAttachment(),isPublic=a.scope==='public';
+    const allowed=isPublic?row?.status==='active':await this.authorized(a);
+    if(!allowed){ws.close(1008,'Subscription authorization changed');continue;}
+    ws.send(isPublic?(publicFrame??=JSON.stringify(this.frame(snapshot,a))):(privateFrame??=JSON.stringify(this.frame(snapshot,a))));
+   }catch(e){if(isQuotaError(e))throw e;try{ws.close(1011,'Delivery interrupted');}catch{}}}
   }catch(e){if(isQuotaError(e)){this.quotaUntil=Date.now()+900000;for(const ws of sockets){try{ws.send(JSON.stringify({type:'service.unavailable',schemaVersion:1,retryAfter:900}));ws.close(1013,'Storage temporarily unavailable');}catch{}}}else throw e;
   }finally{if(this.ctx.getWebSockets().length){const next=Math.max(Date.now()+60000,this.quotaUntil),pending=await this.ctx.storage.getAlarm();if(!pending||pending>next)await setMeasuredAlarm(this.ctx,this.sqlMetrics,next);}}
  }

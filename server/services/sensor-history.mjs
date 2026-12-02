@@ -2,8 +2,9 @@ import { HISTORY_SAMPLE_FILTER, HOURLY_REPORT_DEVICE } from '../../shared/hourly
 import { HttpError } from '../lib/http.mjs';
 import { SENSOR_ID } from '../lib/telemetry-schema.mjs';
 
+const historyClock = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Ulaanbaatar', weekday: 'short', hour: '2-digit', hourCycle: 'h23' });
 const localFeatures = seconds => {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Ulaanbaatar', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(seconds * 1000));
+  const parts = historyClock.formatToParts(new Date(seconds * 1000));
   return { localHour: Number(parts.find(p => p.type === 'hour').value), dayOfWeek: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.find(p => p.type === 'weekday').value) };
 };
 export function createSensorHistory(db, config) {
@@ -32,9 +33,9 @@ export function createSensorHistory(db, config) {
       AND message_id IS NOT NULL AND ts >= ? AND ts < ? ORDER BY observed_people IS NOT NULL DESC, ts DESC, id DESC LIMIT 1`).get(cafeId, o.source, o.from, o.to)?.device_id;
     const where = 'cafe_id = ? AND data_source = ? AND device_id = ? AND message_id IS NOT NULL AND ts >= ? AND ts < ?';
     const args = [cafeId, o.source, deviceId || '', o.from, o.to];
-    const readings = aggregatesOnly ? [] : db.prepare(`SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`).all(...args, o.limit);
+    const readings = aggregatesOnly || !deviceId ? [] : db.prepare(`SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`).all(...args, o.limit);
     const seconds = o.interval * 60, cadence = config.sensorExpectedIntervalSec;
-    const rows = db.prepare(`SELECT CAST(unixepoch(ts) / ? AS INTEGER) * ? AS bucket,
+    const rows = !deviceId ? [] : db.prepare(`SELECT CAST(unixepoch(ts) / ? AS INTEGER) * ? AS bucket,
       COUNT(*) AS totalSamples, COUNT(observed_people) AS sampleCount,
       AVG(observed_people) AS averageObservedPeople, MIN(observed_people) AS minimumObservedPeople, MAX(observed_people) AS maximumObservedPeople,
       AVG(CASE WHEN noise_calibrated = 1 THEN noise_db END) AS averageCalibratedDbSpl,

@@ -231,6 +231,17 @@ try {
   assert.ok(!JSON.stringify(first.data).includes('token_hash'));assert.ok(!JSON.stringify(first.data).includes('batteryPercent'));
  });
  await check('duplicate is idempotent and altered replay rejected',async()=>{s.ws.send(JSON.stringify(frame));const x=await s.next();assert.equal(x.status,'duplicate');assert.equal(x.serverTimestamp,ack.serverTimestamp);s.ws.send(JSON.stringify({...frame,occupancy:{observedPeople:9}}));assert.equal((await s.next()).error.code,'message_id_conflict');assert.equal((await api('/admin/measurements?device_id=CF-SIM')).data.measurements.length,1);});
+ await check('admin overview counts match device projections and enforce admin role',async()=>{
+  assert.equal((await api('/admin/overview','GET',undefined,false)).res.status,401);
+  const overview=(await api('/admin/overview')).data;
+  const devices=(await api('/admin/devices')).data.devices.filter(device=>!device.revoked_at);
+  const cafes=(await api('/admin/cafes')).data.cafes;
+  assert.equal(overview.devices,devices.length);
+  assert.equal(overview.devices_online,devices.filter(device=>device.online).length);
+  assert.equal(overview.cafes,cafes.length);
+  assert.equal(overview.active,cafes.filter(cafe=>cafe.status==='active').length);
+  assert.ok(overview.measurements_24h>=1);
+ });
  await check('history aggregation and private diagnostics',async()=>{const pub=await api('/cafes/A/sensor-history?source=simulated');assert.equal(pub.res.status,200,JSON.stringify(pub.data));assert.equal(pub.data.readings[0].observedPeople,8);assert.equal(pub.data.aggregates[0].eligibleForForecast,false);const priv=await api('/admin/cafes/A/sensor-history?source=simulated');assert.equal(priv.data.readings[0].batteryPercent,82);});
  await check('reconnect replay survives connection replacement',async()=>{s.ws.close();await new Promise(r=>s.ws.once('close',r));await new Promise(r=>setTimeout(r,100));s=socket(t);await s.next();s.ws.send(JSON.stringify(frame));assert.equal((await s.next()).status,'duplicate');});
  await check('Cloudflare control ping/pong preserves telemetry timestamp and does not create readings',async()=>{
@@ -325,6 +336,38 @@ try {
   const report=(await api(ownerRoute+'/report?range=yesterday')).data;
   assert.equal(report.deviceId,'CF-REPORT-GOOD');
   assert.equal(report.busiestHour.averageObservedPeople,6);
+  cli('d1','execute','livespace','--local','--command',`
+    INSERT INTO cafes(id,name,status,owner_id,created_at,updated_at)
+    SELECT 'CF-OWNER-SECOND','Second owned cafe','submitted',id,'2090-01-01','2090-01-01'
+    FROM users WHERE email='trial-owner@example.invalid';
+    INSERT INTO devices(id,cafe_id,token_hash,created_at,is_test)
+    VALUES('CF-REPORT-SIM','${cafe}','fixture-report-sim','${stamp}',1);
+    INSERT INTO measurements(cafe_id,device_id,ts,received_at,raw,message_id,data_source,is_test,observed_people)
+    VALUES('${cafe}','CF-REPORT-SIM','${lateReceipt}','${lateReceipt}','{}','report-sim','simulated',1,777);`);
+  assert.equal((await api('/owner/cafes','GET',undefined,false)).res.status,401);
+  const catalogue=(await api('/owner/cafes')).data.cafes;
+  assert.deepEqual(catalogue.map(item=>item.id),[cafe,'CF-OWNER-SECOND']);
+  assert.deepEqual(catalogue[0].application.photos,edited.application.photos);
+  assert.equal(catalogue[0].devices.length,3);
+  assert.ok(catalogue[0].devices.every(d=>!('token_hash' in d)&&!('observation' in d)));
+  assert.equal(catalogue[0].live.sensor.dataSource,'real');
+  assert.equal(catalogue[0].live.sensor.deviceCount,2);
+  assert.equal(catalogue[0].live.sensor.peopleStale,true);
+  assert.equal(catalogue[1].application,null);
+  assert.equal(catalogue[1].live.mode,'none');
+  assert.equal((await api('/cafes/CF-OWNER-SECOND')).res.status,404);
+  const refreshed=(await api(ownerRoute,'PATCH',{address:'Updated'})).data.cafe;
+  assert.deepEqual(refreshed,{...catalogue[0],updated_at:refreshed.updated_at});
+  const listed=(await api('/cafes')).data.cafes.find(item=>item.id===cafe);
+  assert.deepEqual(listed,(await api('/cafes/'+cafe)).data.cafe);
+  assert.ok(!('application' in listed)&&!('devices' in listed));
+  assert.equal((await api('/admin/overview')).res.status,403);
+  const historicQuery='?since='+encodeURIComponent(yesterday.since)+'&until='+encodeURIComponent(yesterday.until);
+  const historic=(await api(ownerRoute+'/sensor-history'+historicQuery)).data;
+  assert.equal(historic.deviceId,'CF-REPORT-LATE');
+  assert.deepEqual((await api(ownerRoute+'/sensor-history'+historicQuery)).data,historic);
+  assert.equal((await api(ownerRoute+'/sensor-history'+historicQuery,'GET',undefined,false)).res.status,401);
+  assert.equal((await api('/owner/cafes/A/sensor-history'+historicQuery)).res.status,404);
   assert.equal((await api('/owner/cafes/A/report')).res.status,404);
   assert.equal((await api('/owner/cafes/A/sensor-history')).res.status,404);
   const url=edited.application.photos[0].url;
@@ -370,7 +413,23 @@ try {
   const openRoom=(cafe,scope='public',authCookie=cookie,originHeader=origin)=>{
    const ws=new WebSocket(origin.replace('http:','ws:')+'/ws/browser/'+cafe+'?scope='+scope,{headers:{Origin:originHeader,...(authCookie?{Cookie:authCookie}:{})}});
    const queue=[],waiters=[];ws.on('message',x=>{if(x.toString()==='pong')return;const v=JSON.parse(x);if(waiters.length)waiters.shift()(v);else queue.push(v);});
-   return {ws,next:()=>queue.length?Promise.resolve(queue.shift()):Promise.race([new Promise(r=>waiters.push(r)),new Promise((_,r)=>setTimeout(()=>r(Error('Room timeout')),5000))])};
+   return {ws,next:(timeout=5000)=>queue.length?Promise.resolve(queue.shift()):Promise.race([new Promise(r=>waiters.push(r)),new Promise((_,r)=>setTimeout(()=>r(Error('Room timeout')),timeout))])};
+  };
+  // An independent room refresh can already be queued before the metadata edit.
+  const editedSnapshot=async (client,initial,lng)=>{
+   const deadline=Date.now()+5000;
+   let version=initial.version;
+   while(Date.now()<deadline){
+    const snapshot=await client.next(deadline-Date.now());
+    assert.equal(snapshot.type,'live.snapshot');
+    assert.equal(snapshot.data.id,initial.data.id);
+    assert.ok(!('diagnostics' in snapshot));
+    assert.ok(snapshot.version>version,'Room snapshot versions must increase');
+    if(snapshot.data.lng===lng)return snapshot;
+    assert.equal(snapshot.data.lng,initial.data.lng);
+    version=snapshot.version;
+   }
+   assert.fail('Room did not deliver the edited GPS within 5 seconds');
   };
   const rejected=openRoom('A','public','','https://evil.invalid');const status=await new Promise(resolve=>{rejected.ws.on('unexpected-response',(_,res)=>{resolve(res.statusCode);res.resume();rejected.ws.terminate();});rejected.ws.on('error',()=>{});});assert.equal(status,403);
   const rejectionStatus=client=>new Promise(resolve=>{client.ws.on('unexpected-response',(_,res)=>{resolve(res.statusCode);res.resume();client.ws.terminate();});client.ws.on('error',()=>{});});
@@ -379,8 +438,28 @@ try {
   assert.equal(ownerLogin.res.status,200);const ownerCookie=ownerLogin.res.headers.get('set-cookie').split(';')[0];
   assert.equal(await rejectionStatus(openRoom('A','owner',ownerCookie)),404);
   assert.equal(await rejectionStatus(openRoom('A','admin',ownerCookie)),403);
-  const pub=openRoom('A','public',''),priv=openRoom('A','admin');
-  try{const first=await pub.next(),privateFirst=await priv.next();assert.equal(first.type,'live.snapshot');assert.equal(first.data.id,'A');assert.ok(!('diagnostics'in first));assert.ok(Array.isArray(privateFirst.diagnostics));
+  assert.equal((await api('/admin/cafes/I','PATCH',{data_mode:'live',lat:47.918,lng:106.92})).res.status,200);
+  const idleDevice=await api('/admin/devices','POST',{id:'CF-IDLE-ROOM',cafe_id:'I',kind:'simulator'});
+  assert.equal(idleDevice.res.status,201);
+  const idle=socket(idleDevice.data.token);await idle.next();
+  const exclusive=new WebSocket(origin.replace('http:','ws:')+'/ws/sensors',{headers:{Authorization:'Bearer '+idleDevice.data.token}});
+  assert.equal(await rejectionStatus({ws:exclusive}),409);
+  const idleFrame={...frame,deviceId:'CF-IDLE-ROOM',locationId:'I',messageId:'idle-room',timestamp:new Date().toISOString(),occupancy:{observedPeople:31}};
+  idle.ws.send(JSON.stringify(idleFrame));
+  const accepted=await idle.next();assert.equal(accepted.status,'accepted');
+  const other=openRoom('I','public','');
+  try{
+   const initial=await other.next();
+   assert.equal(initial.data.id,'I');
+   assert.equal(initial.data.live.sensor.observedPeople,31);
+   assert.ok(!('diagnostics' in initial));
+  }finally{other.ws.close();}
+  idle.ws.close();
+  const pub=openRoom('A','public',''),priv=openRoom('A','admin'),slow=openRoom('A','public','');
+  try{const first=await pub.next(),privateFirst=await priv.next(),slowFirst=await slow.next();
+   assert.equal(first.type,'live.snapshot');assert.equal(first.data.id,'A');assert.equal(first.data.lng,106.92);assert.ok(!('diagnostics'in first));
+   assert.equal(slowFirst.type,'live.snapshot');assert.equal(slowFirst.data.id,'A');assert.equal(slowFirst.data.lng,first.data.lng);assert.ok(!('diagnostics'in slowFirst));
+   assert.ok(Array.isArray(privateFirst.diagnostics));slow.ws.pause();
    const pong=once(pub.ws,'message');pub.ws.send('ping');assert.equal((await pong)[0].toString(),'pong');
    const revoked=new Promise(resolve=>priv.ws.once('close',resolve));
    const hashed=(await import('../cloudflare/core.mjs')).sha(cookie.slice('ls_session='.length));
@@ -388,8 +467,9 @@ try {
    const roomDevice=await api('/auth/login','POST',{email:'admin@test.mn',password:'test-password-123'});cookie=roomDevice.res.headers.get('set-cookie').split(';')[0];
    assert.equal((await api('/admin/cafes/A','PATCH',{description:'Room revalidation',lng:106.923})).res.status,200);
    assert.equal(await revoked,1008);
-   assert.equal((await pub.next()).data.lng,106.923);
-  }finally{pub.ws.close();priv.ws.close();}
+   const updated=await editedSnapshot(pub,first,106.923);
+   slow.ws.resume();assert.deepEqual(await editedSnapshot(slow,slowFirst,106.923),updated);
+  }finally{slow.ws.resume();slow.ws.close();pub.ws.close();priv.ws.close();}
  });
  await check('quota exhaustion retains telemetry without an ACK or durable receipt',async()=>{
   const d=await api('/admin/devices','POST',{id:'CF-QUOTA',cafe_id:'A',kind:'simulator'});
