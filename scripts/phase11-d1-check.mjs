@@ -10,14 +10,17 @@ import {join} from 'node:path';
 import {getPlatformProxy,unstable_splitSqlQuery} from 'wrangler';
 import assert from 'node:assert/strict';
 import {createMenuService} from '../shared/business/menu.mjs';
-import {createMenuMedia} from '../shared/business/menu-media.mjs';
-import {reconcileMenuMedia} from '../shared/business/menu-media-reconcile.mjs';
-import {createMenuStorage} from '../cloudflare/menu-media-storage.mjs';
+import sharp from 'sharp';
+import {menuRoute} from '../cloudflare/menu.mjs';
+import {mediaAdminRoute} from '../cloudflare/media-admin.mjs';
+import {error,session,sha} from '../cloudflare/core.mjs';
+import {d1Metrics} from '../cloudflare/resources.mjs';
+import {SUPER_ADMIN_EMAIL} from '../server/services/user-access.mjs';
 import {businessSqlError} from '../shared/business/sql-errors.mjs';
 const dir=await mkdtemp(join(tmpdir(),'livespace-business-d1-'));
 const original=JSON.parse(await readFile('wrangler.jsonc','utf8'));
 const config=join(dir,'wrangler.json');
-await writeFile(config,JSON.stringify({name:'livespace-business-local',compatibility_date:original.compatibility_date,compatibility_flags:['nodejs_compat'],d1_databases:[{binding:'DB',database_name:'isolated',database_id:'local-only'}],r2_buckets:[{binding:'MEDIA',bucket_name:'isolated-menu-images'}]}));
+await writeFile(config,JSON.stringify({name:'livespace-business-local',compatibility_date:original.compatibility_date,compatibility_flags:['nodejs_compat'],d1_databases:[{binding:'DB',database_name:'isolated',database_id:'local-only'}],r2_buckets:[{binding:'MEDIA_BUCKET',bucket_name:'isolated-menu-images'}]}));
 const proxy=await getPlatformProxy({configPath:config,persist:false,remoteBindings:false});
 try{
  const db=proxy.env.DB;for(const name of (await readdir('cloudflare/migrations')).sort())for(const query of unstable_splitSqlQuery(await readFile('cloudflare/migrations/'+name,'utf8')))await db.prepare(query).run();
@@ -42,19 +45,127 @@ try{
  // Inject failure after the entity write. D1 batch must roll back entity+audit.
  await db.prepare("CREATE TRIGGER injected_failure BEFORE INSERT ON business_audit WHEN NEW.action='products.update' BEGIN SELECT RAISE(ABORT,'injected_failure'); END").run();
  p=await menu.get('fixture','products',p.id,user);await assert.rejects(menu.update('fixture','products',p.id,{version:p.version,name:'must rollback'},user));assert.equal((await menu.get('fixture','products',p.id,user)).name,p.name);await db.prepare('DROP TRIGGER injected_failure').run();
- const photo='data:image/jpeg;base64,'+(await readFile('tests/fixtures/upload-valid.jpg')).toString('base64');
- const env={...proxy.env,LS_R2_MEDIA_ENABLED:'1'},storage=createMenuStorage(env);
- let broken=true;
- const faulty={...storage,async save(...args){const value=await storage.save(...args);if(broken)throw Error('ambiguous local R2 put');return value;}};
- let media=createMenuMedia({sql,menu,fail,id,storage:faulty});await assert.rejects(media.replace('fixture',p.id,{version:p.version,image:photo},user),/ambiguous/);
- let staged=await sql.first('SELECT * FROM menu_images LIMIT 1');assert.ok(staged.object_key);assert.ok(await env.MEDIA.head(staged.object_key));
- await sql.batch([["UPDATE menu_images SET created_at='2020-01-01' WHERE id=?",staged.id]]);
- await reconcileMenuMedia({sql,storage,fail},{cafe_id:'fixture',older_than:'2021-01-01',dry_run:false});assert.equal(await env.MEDIA.head(staged.object_key),null);
- // New service instance recovers durable state, not memory.
- broken=false;media=createMenuMedia({sql,menu,fail,id,storage:createMenuStorage(env)});
- p=await measure('r2_image_upload_and_attach',()=>media.replace('fixture',p.id,{version:p.version,image:photo},user));
- staged=await sql.first('SELECT * FROM menu_images WHERE id=?',p.image_ref);assert.equal(staged.bytes,null);assert.ok(await env.MEDIA.head(staged.object_key));
- await assert.rejects(media.read('other',p.id,user,false),{status:404});
+ const fixture=await readFile('tests/fixtures/upload-valid.jpg');
+ const photo=bytes=>'data:image/jpeg;base64,'+bytes.toString('base64');
+ const replacement=await sharp(fixture).resize(64,64).jpeg().toBuffer();
+ const bucket=proxy.env.MEDIA_BUCKET;
+ const env={...proxy.env,LS_R2_MEDIA_ENABLED:'1',IMAGES:{input(stream){
+  return {transform({width,height,fit}){
+   assert.equal(fit,'scale-down');
+   return {async output({format,quality,anim}){
+    assert.equal(format,'image/webp');
+    assert.equal(anim,false);
+    const input=Buffer.from(await new Response(stream).arrayBuffer());
+    const bytes=await sharp(input).resize(width,height,{fit:'inside',withoutEnlargement:true}).webp({quality}).toBuffer();
+    return {response:()=>new Response(bytes,{headers:{'Content-Type':format}})};
+   }};
+  }};
+ }}};
+ await sql.batch([
+  ["INSERT INTO users(id,email,password_hash,role,created_at) VALUES('other','other@example.invalid','unused','owner','2026-01-01')"],
+  ["INSERT INTO users(id,email,password_hash,role,created_at) VALUES('root',?,'unused','admin','2026-01-01')",SUPER_ADMIN_EMAIL],
+  ["INSERT INTO super_admin_identity VALUES (1,'root','2026-01-01')"],
+  ["INSERT INTO sessions(token_hash,user_id,created_at,expires_at,user_auth_version) SELECT ?,id,'2026-01-01','2099-01-01',auth_version FROM users WHERE id=?",sha('fixture-owner'),'owner'],
+  ["INSERT INTO sessions(token_hash,user_id,created_at,expires_at,user_auth_version) SELECT ?,id,'2026-01-01','2099-01-01',auth_version FROM users WHERE id=?",sha('fixture-other'),'other'],
+  ["INSERT INTO sessions(token_hash,user_id,created_at,expires_at,user_auth_version) SELECT ?,id,'2026-01-01','2099-01-01',auth_version FROM users WHERE id=?",sha('fixture-root'),'root']
+ ]);
+ const imagePath='/api/v1/owner/cafes/fixture/menu/products/'+p.id+'/image';
+ const reconcilePath='/api/v1/admin/media/reconcile';
+ async function mediaRequest(path,method,actor,input,bindings=env) {
+  const req=new Request('https://local.invalid'+path,{method,headers:{Cookie:'ls_session=fixture-'+actor,
+   ...(input?{'Content-Type':'application/json'}:{})},body:input?JSON.stringify(input):undefined});
+  try {
+   const response=path===reconcilePath
+    ? await mediaAdminRoute(req,bindings,await session(db,req),()=>{})
+    : await menuRoute(req,bindings,()=>{});
+   assert.ok(response);
+   return response;
+  } catch(e) {
+   if(!e.status) throw e;
+   return error(e);
+  }
+ }
+ async function upload(bytes) {
+  const response=await mediaRequest(imagePath,'PUT','owner',{version:p.version,image:photo(bytes)});
+  assert.equal(response.status,200,await response.clone().text());
+  return (await response.json()).item;
+ }
+ const mediaRows=state=>sql.all('SELECT * FROM r2_media_objects WHERE state=? ORDER BY parent_key IS NOT NULL',state);
+ async function checkObject(row) {
+  const object=await bucket.get(row.object_key);
+  assert.ok(object);
+  assert.equal(object.size,row.size);
+  assert.equal(object.httpMetadata.contentType,'image/webp');
+  assert.equal(object.customMetadata.sha256,row.sha256);
+  const bytes=Buffer.from(await object.arrayBuffer());
+  assert.equal(sha(bytes),row.sha256);
+  return bytes;
+ }
+ async function checkQuota(rows) {
+  const bytes=rows.reduce((sum,row)=>sum+row.size,0);
+  for(const scope of ['','fixture'])
+   assert.equal((await sql.first('SELECT bytes FROM r2_media_usage WHERE scope=?',scope))?.bytes??0,bytes);
+ }
+ p=await upload(fixture);
+ const active=await mediaRows('active');
+ assert.equal(active.length,2);
+ const activeBytes=await checkObject(active[0]);
+ const activeBefore=await sql.first('SELECT image_ref,version FROM menu_items WHERE id=?',p.id);
+ let puts=0;
+ const faulty={...env,MEDIA_BUCKET:{async put(...args){
+  const result=await bucket.put(...args);
+  if(++puts===2) throw Error('ambiguous local R2 put');
+  return result;
+ },head:key=>bucket.head(key)}};
+ const failed=await mediaRequest(imagePath,'PUT','owner',{version:p.version,image:photo(replacement)},faulty);
+ assert.equal(puts,2);
+ assert.equal(failed.status,503);
+ assert.equal((await failed.json()).error.code,'media_unavailable');
+ assert.deepEqual(await sql.first('SELECT image_ref,version FROM menu_items WHERE id=?',p.id),activeBefore);
+ assert.deepEqual(await checkObject(active[0]),activeBytes);
+ const staged=await mediaRows('staged');
+ assert.equal(staged.length,2);
+ assert.equal(staged[1].parent_key,staged[0].object_key);
+ for(const row of staged) await checkObject(row);
+ await checkQuota([...active,...staged]);
+ await sql.batch([["UPDATE r2_media_objects SET created_at='2020-01-01' WHERE state='staged'"]]);
+ const frozen={...env,LS_MEDIA_MAINTENANCE:'1'};
+ assert.equal((await mediaRequest(reconcilePath,'POST','owner',{dry_run:false},frozen)).status,403);
+ assert.equal((await mediaRequest(reconcilePath,'POST','root',{dry_run:false})).status,409);
+ for(const dry_run of [true,false]) {
+  const response=await mediaRequest(reconcilePath,'POST','root',{dry_run},frozen);
+  assert.equal(response.status,200);
+  assert.deepEqual((await response.json()).actions,[{key:staged[0].object_key,state:'staged'}]);
+  for(const row of staged) assert.equal(!!await bucket.head(row.object_key),dry_run);
+ }
+ assert.deepEqual(await mediaRows('staged'),[]);
+ await checkQuota(active);
+ const before={...d1Metrics};
+ p=await upload(replacement);
+ measurements.r2_image_upload_and_attach={statements:d1Metrics.queries-before.queries,
+  rows_read:d1Metrics.rowsRead-before.rowsRead,rows_written:d1Metrics.rowsWritten-before.rowsWritten};
+ const attached=await sql.first('SELECT * FROM menu_images WHERE id=?',p.image_ref);
+ assert.equal(attached.bytes,null);
+ assert.equal((await sql.first('SELECT COUNT(*) n FROM menu_images WHERE bytes IS NOT NULL')).n,0);
+ const current=await mediaRows('active');
+ assert.equal(current.length,2);
+ assert.equal(attached.object_key,current[0].object_key);
+ assert.equal(current[1].parent_key,attached.object_key);
+ assert.equal(attached.sha256,current[0].sha256);
+ assert.equal(attached.r2_size,current[0].size);
+ await checkQuota(current);
+ for(const row of active) assert.equal(await bucket.head(row.object_key),null);
+ for(const [index,suffix] of ['', '?variant=thumbnail'].entries()) {
+  const response=await mediaRequest(imagePath+suffix,'GET','owner');
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('Content-Type'),'image/webp');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()),await checkObject(current[index]));
+ }
+ assert.equal((await mediaRequest(imagePath,'GET','other')).status,404);
+ assert.equal((await mediaRequest(imagePath,'PUT','other',{version:p.version,image:photo(fixture)})).status,404);
+ assert.equal((await mediaRequest(imagePath.replace('/fixture/','/other/'),'GET','owner')).status,404);
+ assert.equal((await sql.first('SELECT image_ref FROM menu_items WHERE id=?',p.id)).image_ref,p.image_ref);
+ await checkQuota(current);
  const inventory=createInventoryService({sql,fail,id});
  const request={idempotency_key:'initial-stock',updates:[{product_id:p.id,version:0,reason:'restock',mode:'quantity',quantity:10,low_stock_threshold:2}]};
  await measure('inventory_create',()=>inventory.mutate('fixture',request,user));

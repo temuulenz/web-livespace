@@ -378,7 +378,7 @@ Changes were limited to the focused rehearsal and the [deployment guide](CLOUDFL
 
 ## Phase 15.9 final security and reliability verification
 
-**CONDITIONAL PASS.** The core release suites, D1 budgets, and recovery rehearsal passed. The inherited Phase 11 D1 harness still fails in the manual verification workflow, and production release gates remain open. Baseline is main at 3e6a9d7. Phase 15.1–15.8 are complete locally. Phase 15.9 consolidates the work and assesses release readiness. The local evidence covers request and authentication hardening, tenant and media authorization, sensor integrity, bounded admission, dependency mitigation and disaster recovery. Production approval remains gated on the outstanding findings and the live checks below.
+**CONDITIONAL PASS.** The core release suites, D1 budgets, and recovery rehearsal passed. The inherited harness failure was resolved locally in [Phase 15.9.1](#phase-1591-final-verification-harness-repair). Production release gates remain open. Baseline is main at 3e6a9d7. Phase 15.1–15.8 are complete locally. Phase 15.9 consolidates the work and assesses release readiness. The local evidence covers request and authentication hardening, tenant and media authorization, sensor integrity, bounded admission, dependency mitigation and disaster recovery. Production approval remains gated on the outstanding findings and the live checks below.
 
 ### Final findings register
 
@@ -405,7 +405,7 @@ Severity is retained for the identified impact. Fixed Locally describes the boun
 | LS-155-03 receipt authorization and ACK isolation | Medium → Medium | Fixed Locally | Indexed receipt authorization and commit-before-ACK. Workerd and recovery exercise conflict, failed writes, reconnect and original timestamp after replay. | A D1 rewind can lose post-checkpoint receipts and committed frames. Verify backups and physical replay. | Recovery and physical Android gates |
 | LS-157-01 local environment files | Low → Low | Fixed Locally | Ignore rules cover environment files and allow examples. Redacted file/history checks and static allowlist reviewed. | Ignored local files and remote secrets/logs remain outside scan. | No local blocker |
 | LS-157-02 sensor bearer in CLI arguments | Low → Low | Open | Simulator supports protected environment input. Source review confirmed legacy argv contract remains. | Real bearer arguments may persist in history or process listings. Approve protected stdin or environment input and operator guidance before use with production credentials. | Conditional on production credential handling |
-| LS-159-01 inherited verification failure | Unrated → Low | Open | Reproduced on clean 3e6a9d7. Current strict R2 media and Cloudflare suites passed. | The manual workflow still invokes the stale Phase 11 harness. Bring it in line with the current storage contract without weakening coverage. | Yes, green manual verification or separately approved replacement gate |
+| LS-159-01 inherited verification failure | Unrated → Low | Fixed Locally | The repaired harness exercises strict R2 staging, reconciliation, authorization and retry. The original failure was reproduced on clean 3e6a9d7. | The workflow invokes the same script and the Node 22 local command passed. Hosted workflow execution remains pending. | Local harness blocker cleared |
 
 ### Minimal options for unresolved items
 
@@ -418,7 +418,7 @@ Severity is retained for the identified impact. Fixed Locally describes the boun
 | P1 · LS-151-07 · Operations/backend | Review trusted proxy and price legacy admissions by actual accepted batch size. | API/operating approval and legacy backlog compatibility tests. Storage/coordination overhead depends on design. Keep Android v1 and current limits until approved. |
 | P2 · LS-151-09 · Tooling | Keep emulator and optional remote tooling scoped to trusted peers. Evaluate an upstream release with patched embedded copies. | Static artifact inspection plus emulator, browser/media and sensor compatibility runs. Any major upgrade needs approval. |
 | P2 · LS-157-02 · Operator tooling | Prefer approved protected credential input today and add stdin or equivalent to the legacy client in a separate change. | Small CLI/docs and fake-token redaction tests. Credential rotation or Git history rewrite require separate authorization. |
-| P0 · LS-159-01 · Verification owner | Update the Phase 11 fixture to exercise the current strict R2 write path and keep the ambiguous-failure, no-blob, quota and tenant checks. | Test-harness maintenance and one local workflow-equivalent run. Any workflow edit requires separate approval. |
+
 
 ### Consolidated verification and resource evidence
 
@@ -455,7 +455,7 @@ Every live item below has status **Production Verification Required**. This asse
 
 | Priority | Read-only evidence to obtain after access approval | Separate approval for state-changing work or release |
 |---|---|---|
-| P0 · Local verification gate | Resolve LS-159-01 with the verification owner and record the passing check or the explicitly approved equivalent gate. | Approve test-harness maintenance or any workflow change before using it for release. |
+| P0 · Local verification gate | LS-159-01 passed locally with the workflow’s Node version and unchanged command. | Hosted workflow and Git actions remain subject to approval. |
 | P0 · Release control and identity | Verify automatic builds/deploys are disabled at source integration and Cloudflare. Record the live Worker, active version, route and compatibility settings, binding IDs for D1, DO classes, R2, Images and assets, optional KV, and secret names/owners. Confirm intended registration, R2, TLS and cache policy. | Any Git action, external configuration change, or manual deployment. |
 | P0 · Availability and unresolved risk | Verify actual D1 storage/read/write, Worker and DO request/storage, R2 usage/operations and Images headroom. Record risk owner and stop criteria for LS-151-02. Verify R2 bucket privacy and external routes/cache rules. | Approve risk disposition, usage monitoring/alerts and any edge or shared quota solution separately. Decide the open Medium findings with the relevant owners and document any explicit risk acceptance. |
 | P0 · Schema, backups and rollback | Read the actual 0020 ledger and schema, reconcile former 0015/0017 and historical 0016 names, inventory a restricted checkpoint and separate R2 copy/manifest, and select a retained compatible rollback version. Check DO and runtime configuration and secret recovery independently. | Explicitly approve sensitive export/copy, additive migration, restore or rollback one at a time. Test a coordinated checkpoint in isolation. Preserve post-checkpoint receipt, telemetry and revocation state. |
@@ -466,7 +466,7 @@ Every live item below has status **Production Verification Required**. This asse
 
 ### Diff and contribution integrity
 
-Against main 3e6a9d7 the complete Phase 15 worktree has **54 files, +2,205 / −274 lines**. This accounting includes untracked Phase 15 source and documentation. Phase 15.9 itself changes only this audit and the documentation index. No files are staged.
+Against main 3e6a9d7 the complete Phase 15 worktree has **55 files, +2,344 / −291 lines**. This includes Phase 15.9.1. Phase 15.9 itself changed only this audit and the documentation index. No files are staged.
 
 | File | Change | Added | Removed |
 |---|---|---:|---:|
@@ -489,7 +489,7 @@ Against main 3e6a9d7 the complete Phase 15 worktree has **54 files, +2,205 / −
 | docs/CLOUDFLARE_DEPLOYMENT.md | Modified | 38 | 4 |
 | docs/MENU_MANAGEMENT.md | Modified | 1 | 1 |
 | docs/PHASE11_PERMISSION_MATRIX.md | Modified | 17 | 4 |
-| docs/PHASE15_SECURITY_AUDIT.md | Added | 538 | 0 |
+| docs/PHASE15_SECURITY_AUDIT.md | Added | 549 | 0 |
 | docs/R2_MEDIA_RUNBOOK.md | Modified | 5 | 3 |
 | docs/README.md | Modified | 9 | 1 |
 | docs/SENSOR_BACKEND.md | Modified | 1 | 1 |
@@ -499,6 +499,7 @@ Against main 3e6a9d7 the complete Phase 15 worktree has **54 files, +2,205 / −
 | package.json | Modified | 5 | 0 |
 | scripts/bootstrap-super-admin.mjs | Modified | 2 | 7 |
 | scripts/cloudflare-write-budget.mjs | Modified | 20 | 3 |
+| scripts/phase11-d1-check.mjs | Modified | 128 | 17 |
 | server/app.mjs | Modified | 13 | 13 |
 | server/create-admin.mjs | Modified | 36 | 8 |
 | server/index.mjs | Modified | 1 | 1 |
@@ -536,3 +537,13 @@ Relative to the baseline, frontend, Android, Sunny Day’s checked-in location d
 - Frontend and Android remain locked. Frontend performance optimization belongs to the frontend team.
 
 Phase 15.9 stops for explicit approval.
+
+## Phase 15.9.1 final verification harness repair
+
+**PASS for local Phase 15 verification.** LS-159-01 is Fixed Locally. The historical assertion checked that a write that reached R2 before reporting failure left a durable staging key, could be safely reconciled, and could be retried without storing image payloads in D1. The Phase 11 harness used the obsolete adapter contract. The legacy adapter now stores D1 bytes, while strict R2 records staged versions in the media object ledger.
+
+The harness now uses the strict menu upload/read routes and production reconciliation logic with local Workerd D1/R2 and a sharp-backed Images fixture. After writing both variants, the injected failure returns 503. The old product reference, version and primary bytes stay intact, both staged variants remain verifiable and charged, and Super Admin reconciliation under maintenance clears them. Dry-run preserves both objects. A successful retry activates the primary and thumbnail, verifies their bytes, checksums, MIME and quota totals, retires the superseded objects, and leaves all D1 menu payloads null. Cross-owner reads and writes and a mismatched café path are denied. The preexisting menu, inventory, review, promotion and readiness assertions remain. The measured strict replacement used 25 local D1 statements, 62 rows read and 40 rows written, including index and trigger work. [Harness](../scripts/phase11-d1-check.mjs)
+
+The unchanged workflow command passed on Node 22 using the locked dependency tree. The focused media tests and current Wrangler dry-run also passed. Phase 15.9's full-suite results were reused. The hosted workflow was outside this local verification. The delta for this step is the harness, this audit and the documentation index. No runtime, workflow or configuration files changed. [Manual verification workflow](../.github/workflows/backend-verification.yml)
+
+**Merge readiness.** Ready for Git review and a separately approved merge, subject to the repository's required hosted checks. Production readiness remains conditional. LS-151-02 stays High and partially mitigated. The open findings and P0/P1 production gates retain their approval requirements. Phase 16 is documentation and developer handover only. Phase 17 is final testing and controlled production release. [Release gates](#phase-159-prioritized-production-release-gates)
