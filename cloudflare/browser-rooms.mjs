@@ -11,11 +11,10 @@ export class BrowserRoom extends DurableObject {
  stats(){return {...this.sqlMetrics,connections:this.ctx.getWebSockets().length};}
  bind(cafe){const state=[...this.sql.exec('SELECT * FROM room_state WHERE id=1')][0];if(state&&state.cafe!==cafe)fail(403,'tenant_mismatch','Room tenant mismatch');if(!state)this.sql.exec('INSERT INTO room_state VALUES(1,?,0,NULL,0)',cafe);return state;}
  async authorized(a){
-  const row=await first(this.env.DB,'SELECT * FROM cafes WHERE id=?',a.cafe);if(!row)return null;
-  if(a.scope==='public')return row.status==='active'?row:null;
-  const user=await first(this.env.DB,SESSION_SELECT,a.sessionHash,now());
-  if(!user || (a.scope==='admin'?user.role!=='admin':!['owner','admin'].includes(user.role)) || (user.role!=='admin' && row.owner_id!==user.id))return null;
-  return row;
+  if(a.scope==='public')return first(this.env.DB,"SELECT * FROM cafes WHERE id=? AND status='active'",a.cafe);
+  return first(this.env.DB,`SELECT c.* FROM cafes c
+   JOIN (${SESSION_SELECT}) actor ON actor.role='admin' OR (actor.role='owner' AND actor.id=c.owner_id AND ?='owner')
+   WHERE c.id=?`,a.sessionHash,now(),a.scope,a.cafe);
  }
  async fetch(req){try{
   if(this.quotaUntil>Date.now())fail(503,'d1_quota_exhausted','Temporary service interruption');
@@ -29,6 +28,7 @@ export class BrowserRoom extends DurableObject {
   if(scope!=='public'){const user=await session(this.env.DB,req);guard(user,...(scope==='admin'?['admin']:['owner','admin']));const raw=/(?:^|;\s*)ls_session=([^;]+)/.exec(req.headers.get('cookie')||'')?.[1];a.sessionHash=sha(raw);}
   const row=await this.authorized(a);if(!row)fail(404,'not_found','Cafe not found');
   const snapshot=await this.snapshot(row,scope!=='public',scope!=='public');
+  if(scope!=='public' && !await this.authorized(a))fail(404,'not_found','Cafe not found');
   const pair=new WebSocketPair(),ws=pair[1];this.ctx.acceptWebSocket(ws,[scope]);ws.serializeAttachment(a);
   ws.send(JSON.stringify(this.frame(snapshot,a)));
   if(!await this.ctx.storage.getAlarm())await setMeasuredAlarm(this.ctx,this.sqlMetrics,Date.now()+60000);

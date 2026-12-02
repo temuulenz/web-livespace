@@ -1,3 +1,4 @@
+import { verifyTenantPermissions } from './support/tenant-permissions.mjs';
 // Local workerd + D1 + SQLite Durable Objects. No remote resources or credentials.
 import { once } from 'node:events';
 import assert from 'node:assert/strict';
@@ -19,7 +20,7 @@ const dir=await mkdtemp(join(tmpdir(),'livespace-cf-'));
 const cli=(...args)=>execFileSync(process.execPath,['node_modules/wrangler/bin/wrangler.js',...args,'--persist-to',dir],{stdio:'pipe',env:{...process.env,WRANGLER_SEND_METRICS:'false'}}).toString();
 let worker,checks=0;
 const check=(name,fn)=>Promise.resolve().then(fn).then(()=>{checks++;console.log('PASS',name);});
-let cookie='';
+let cookie='',metricsCookie;
 let origin;
 async function api(path,method='GET',value,authenticated=true) {
  const res=await fetch(origin+'/api/v1'+path,{method,headers:{...(value?{'Content-Type':'application/json'}:{}),...(authenticated&&cookie?{cookie}:{}),Origin:origin},...(value?{body:JSON.stringify(value)}:{})});
@@ -37,6 +38,37 @@ try {
  await check('health, static allow-list and seeded catalog',async()=>{assert.equal((await api('/health')).data.ok,true);assert.equal((await api('/cafes')).data.cafes.length,12);assert.equal((await fetch(origin+'/server/lib/auth.mjs')).status,404);const page=await fetch(origin+'/');assert.equal(page.status,200);assert.match(page.headers.get('content-security-policy') || '',/default-src 'self'/);});
  await check('auth rejects anonymous admin and cross-origin writes',async()=>{assert.equal((await api('/admin/devices')).res.status,401);assert.equal((await fetch(origin+'/api/v1/auth/login',{method:'POST',headers:{Origin:'https://evil.invalid','Content-Type':'application/json'},body:'{}'})).status,403);});
  await check('unchanged scrypt password login and session',async()=>{const {res,data}=await api('/auth/login','POST',{email:'admin@test.mn',password:'test-password-123'});assert.equal(res.status,200,JSON.stringify(data));cookie=res.headers.get('set-cookie').split(';')[0];assert.equal((await api('/auth/me')).data.user.role,'admin');});
+ await check('login privacy and session lifecycle match the Node behavior',async()=>{
+  const account={email:'cf-session@example.invalid',password:'fixture-worker-session-password'};
+  const issued=await api('/admin/users','POST',account);
+  assert.equal(issued.res.status,201);
+  const wrong=await api('/auth/login','POST',{...account,password:'synthetic-invalid-password'},false);
+  const unknown=await api('/auth/login','POST',{...account,email:'cf-missing@example.invalid'},false);
+  assert.equal(wrong.res.status,401);assert.equal(unknown.res.status,401);
+  assert.deepEqual(wrong.data,unknown.data);
+  assert.equal(wrong.res.headers.get('set-cookie'),null);
+  const {res}=await api('/auth/login','POST',{...account,email:' CF-SESSION@example.invalid '},false);
+  assert.equal(res.status,200);
+  const setCookie=res.headers.get('set-cookie');
+  assert.match(setCookie,/^ls_session=[A-Za-z0-9_-]{43}; Path=\/; HttpOnly; SameSite=Lax; Max-Age=2592000$/);
+  const member=setCookie.split(';')[0];
+  const memberRequest=(path,init={})=>fetch(origin+'/api/v1'+path,{...init,headers:{cookie:member,...init.headers}});
+  assert.equal((await memberRequest('/auth/logout',{method:'POST',headers:{Origin:'https://example.invalid'}})).status,403);
+  assert.equal((await memberRequest('/auth/me')).status,200);
+  const logout=await memberRequest('/auth/logout',{method:'POST',headers:{Origin:origin}});
+  assert.equal(logout.status,200);
+  assert.match(logout.headers.get('set-cookie'),/; HttpOnly; SameSite=Lax; Max-Age=0$/);
+  assert.equal((await memberRequest('/auth/me')).status,401);
+
+  const latest=(await api('/auth/login','POST',account,false)).res.headers.get('set-cookie').split(';')[0];
+  assert.notEqual(latest,member);
+  assert.equal((await memberRequest('/auth/me',{headers:{cookie:latest}})).status,200);
+  cli('d1','execute','livespace','--local','--command',"UPDATE sessions SET expires_at='2000-01-01T00:00:00.000Z' WHERE user_id=(SELECT id FROM users WHERE email='cf-session@example.invalid')");
+  assert.equal((await memberRequest('/auth/me',{headers:{cookie:latest}})).status,401);
+  const beforeDelete=(await api('/auth/login','POST',account,false)).res.headers.get('set-cookie').split(';')[0];
+  cli('d1','execute','livespace','--local','--command',"DELETE FROM users WHERE email='cf-session@example.invalid'");
+  assert.equal((await memberRequest('/auth/me',{headers:{cookie:beforeDelete}})).status,401);
+ });
  await check('owner signup consumes the claim and inserts only the winning account',async()=>{
   const submitted=await api('/applications','POST',{cafe_name:'Claim race', contact_name:'Fixture',phone:'88000000',
    district:'Сүхбаатар',address:'Street',hours:'00:00–23:59'},false);
@@ -49,6 +81,7 @@ try {
   const winner=results.findIndex(result=>result.res.status===201);
   assert.equal((await api('/auth/login','POST',{email:attempts[1-winner],password:'claim-race-123'},false)).res.status,401);
  });
+ await check('two-cafe role and nested-resource permissions match Node',()=>verifyTenantPermissions(origin,cookie));
  await check('Phase 11A menu D1 CRUD, tenant scope, atomic bulk and media fallback',async()=>{
   cli('d1','execute','livespace','--local','--command',"INSERT INTO cafes(id,name,owner_id,status,created_at,updated_at) VALUES('menu-cf','Menu fixture','admin','active','2026-01-01','2026-01-01')");
   const base='/owner/cafes/menu-cf/menu';
@@ -132,7 +165,7 @@ try {
   assert.equal((await api('/auth/register','POST',{email:'forge@test.mn',password:'test-password-123',is_super_admin:true},false)).res.status,422);
   assert.equal((await api('/auth/register','POST',{email:'TEMUULENBAYARJARGAL@ICLOUD.COM',password:'test-password-123'},false)).res.status,403);
   const login=await api('/auth/login','POST',{email:'temuulenbayarjargal@icloud.com',password:'test-password-123'});
-  assert.equal(login.data.user.is_super_admin,true);cookie=login.res.headers.get('set-cookie').split(';')[0];const rootCookie=cookie;
+  assert.equal(login.data.user.is_super_admin,true);cookie=login.res.headers.get('set-cookie').split(';')[0];const rootCookie=cookie;metricsCookie=rootCookie;
   const created=await api('/admin/users','POST',account);assert.equal(created.res.status,201,JSON.stringify(created.data));const target=created.data.user.id;
   const targetLogin=await api('/auth/login','POST',{email:account.email,password:account.password});const targetCookie=targetLogin.res.headers.get('set-cookie').split(';')[0];
   cookie=regularCookie;
@@ -243,6 +276,41 @@ try {
   assert.ok(overview.measurements_24h>=1);
  });
  await check('history aggregation and private diagnostics',async()=>{const pub=await api('/cafes/A/sensor-history?source=simulated');assert.equal(pub.res.status,200,JSON.stringify(pub.data));assert.equal(pub.data.readings[0].observedPeople,8);assert.equal(pub.data.aggregates[0].eligibleForForecast,false);const priv=await api('/admin/cafes/A/sensor-history?source=simulated');assert.equal(priv.data.readings[0].batteryPercent,82);});
+ await check('shared read admission preserves exact counts and warm history',async()=>{
+  const metrics=async()=>{
+   const response=await fetch(origin+'/api/v1/admin/resources',{headers:{Cookie:metricsCookie}});
+   assert.equal(response.status,200);
+   return (await response.json()).resources;
+  };
+  const probeStart=await metrics(),probeEnd=await metrics();
+  const probe=probeEnd.queries-probeStart.queries,probeRows=probeEnd.rowsRead-probeStart.rowsRead;
+  const sample=async run=>{
+   const before=await metrics(),value=await run(),after=await metrics();
+   return {value,queries:after.queries-before.queries-probe,rows:after.rowsRead-before.rowsRead-probeRows};
+  };
+  const cold=await sample(()=>api('/cafes/A/sensor-history?source=simulated&limit=1','GET',undefined,false));
+  const warm=await sample(()=>api('/cafes/A/sensor-history?source=simulated&limit=01&unused=fixture','GET',undefined,false));
+  assert.equal(cold.value.res.status,200);
+  assert.deepEqual(warm.value.data,cold.value.data);
+  assert.ok(cold.queries>warm.queries);
+  let allowed,rejected;
+  for(let i=0;i<5;i++){
+   const result=await sample(()=>fetch(origin+'/api/v1/admin/overview',{headers:{Cookie:i%2?metricsCookie:cookie}}));
+   if(result.value.status===429){rejected=result;break;}
+   assert.equal(result.value.status,200);
+   assert.ok((await result.value.json()).measurements_24h>=1);
+   allowed=result;
+  }
+  assert.ok(allowed&&rejected);
+  assert.ok(Number(rejected.value.headers.get('retry-after'))>0);
+  assert.equal((await rejected.value.json()).error.code,'rate_limited');
+  assert.ok(allowed.queries>rejected.queries);
+  console.log('Local D1 admission sample',JSON.stringify({coldHistory:[cold.queries,cold.rows],warmHistory:[warm.queries,warm.rows],
+   allowedOverview:[allowed.queries,allowed.rows],limitedOverview:[rejected.queries,rejected.rows]}));
+  assert.equal((await fetch(origin+'/api/v1/health',{method:'POST'})).status,405);
+  assert.equal((await fetch(origin+'/api/v1/health',{method:'HEAD'})).status,200);
+  assert.equal((await fetch(origin+'/api/v1/cafes/fixture%ZZ')).status,400);
+ });
  await check('reconnect replay survives connection replacement',async()=>{s.ws.close();await new Promise(r=>s.ws.once('close',r));await new Promise(r=>setTimeout(r,100));s=socket(t);await s.next();s.ws.send(JSON.stringify(frame));assert.equal((await s.next()).status,'duplicate');});
  await check('Cloudflare control ping/pong preserves telemetry timestamp and does not create readings',async()=>{
   const before=await api('/admin/devices');const lastSeen=before.data.devices.find(d=>d.id==='CF-SIM').last_seen_at;
@@ -272,6 +340,22 @@ try {
   assert.equal((await fetch(origin+'/ws/sensors',{headers:{Authorization:'Bearer '+d.data.token}})).status,401);
   await api('/admin/devices/CF-REAL','DELETE');assert.equal((await api('/admin/devices')).data.devices.find(x=>x.id==='CF-REAL').status,'disabled');
  });
+ await check('Cloudflare sensor admission rejects wrong café and oversized frames',async()=>{
+  const d=await api('/admin/devices','POST',{id:'CF-FRAME-LIMIT',cafe_id:'A',kind:'simulator'});
+  assert.equal(d.res.status,201);
+  const wrong=socket(d.data.token);
+  try{
+   await wrong.next();
+   wrong.ws.send(JSON.stringify({...frame,deviceId:'CF-FRAME-LIMIT',locationId:'B',messageId:'wrong-cafe',timestamp:new Date().toISOString()}));
+   assert.equal((await wrong.next()).error.code,'unauthorized_location');
+  }finally{const closed=once(wrong.ws,'close');wrong.ws.close();await closed;}
+  const large=socket(d.data.token);
+  await large.next();
+  const closed=once(large.ws,'close');
+  large.ws.send('я'.repeat(8193));
+  assert.equal((await closed)[0],1009);
+  assert.equal((await api('/admin/measurements?device_id=CF-FRAME-LIMIT')).data.measurements.length,0);
+ });
  await check('legacy HTTP ingestion preserves source separation',async()=>{
   const d=await api('/admin/devices','POST',{id:'CF-HTTP',cafe_id:'A',kind:'simulator'});
   const r=await fetch(origin+'/api/v1/ingest/measurements',{method:'POST',headers:{Authorization:'Bearer '+d.data.token,'Content-Type':'application/json'},body:JSON.stringify({schema_version:'1.0',cafe_id:'A',device_id:'CF-HTTP',timestamp:new Date().toISOString(),measurements:{noise_level_db:45}})});
@@ -280,9 +364,19 @@ try {
  await check('D1 failure never ACKs or partially stores a reading',async()=>{
   const d=await api('/admin/devices','POST',{id:'CF-FAIL',cafe_id:'A',kind:'simulator'});const failSocket=socket(d.data.token);await failSocket.next();
   cli('d1','execute','livespace','--local','--command',"CREATE TRIGGER reject_test_frame BEFORE INSERT ON measurements WHEN NEW.message_id='storage-fail' BEGIN SELECT RAISE(ABORT,'test failure'); END;");
-  failSocket.ws.send(JSON.stringify({...frame,deviceId:'CF-FAIL',messageId:'storage-fail',timestamp:new Date().toISOString()}));assert.equal((await failSocket.next()).error.code,'storage_failed');assert.equal((await api('/admin/measurements?device_id=CF-FAIL')).data.measurements.length,0);
+  const envelope={...frame,deviceId:'CF-FAIL',messageId:'storage-fail',timestamp:new Date().toISOString()};
+  failSocket.ws.send(JSON.stringify(envelope));assert.equal((await failSocket.next()).error.code,'storage_failed');assert.equal((await api('/admin/measurements?device_id=CF-FAIL')).data.measurements.length,0);
   cli('d1','execute','livespace','--local','--command','DROP TRIGGER reject_test_frame');
-  failSocket.ws.send(JSON.stringify({...frame,deviceId:'CF-FAIL',messageId:'storage-fail',timestamp:new Date().toISOString()}));assert.equal((await failSocket.next()).status,'accepted');failSocket.ws.close();
+  const closed=once(failSocket.ws,'close');failSocket.ws.close();await closed;
+  const retry=socket(d.data.token);
+  try{
+   assert.equal((await retry.next()).type,'sensor.ready');
+   retry.ws.send(JSON.stringify(envelope));
+   const accepted=await retry.next();assert.equal(accepted.status,'accepted');
+   retry.ws.send(JSON.stringify(envelope));
+   assert.deepEqual(await retry.next(),{...accepted,status:'duplicate'});
+   assert.equal((await api('/admin/measurements?device_id=CF-FAIL')).data.measurements.length,1);
+  }finally{retry.ws.close();}
  });
  await check('trial registration, GPS caching, owner edits and private application photos',async()=>{
   const pic='data:image/jpeg;base64,'+readFileSync(new URL('./fixtures/upload-valid.jpg',import.meta.url)).toString('base64');
@@ -460,13 +554,25 @@ try {
    assert.equal(first.type,'live.snapshot');assert.equal(first.data.id,'A');assert.equal(first.data.lng,106.92);assert.ok(!('diagnostics'in first));
    assert.equal(slowFirst.type,'live.snapshot');assert.equal(slowFirst.data.id,'A');assert.equal(slowFirst.data.lng,first.data.lng);assert.ok(!('diagnostics'in slowFirst));
    assert.ok(Array.isArray(privateFirst.diagnostics));slow.ws.pause();
-   const pong=once(pub.ws,'message');pub.ws.send('ping');assert.equal((await pong)[0].toString(),'pong');
+   const pong=new Promise((resolve,reject)=>{
+    const timeout=setTimeout(()=>{pub.ws.off('message',onMessage);reject(new Error('Room pong timeout'));},5000);
+    function onMessage(message){
+     if(message.toString()!=='pong')return;
+     clearTimeout(timeout);
+     pub.ws.off('message',onMessage);
+     resolve();
+    }
+    pub.ws.on('message',onMessage);
+   });
+   pub.ws.send('ping');await pong;
    const revoked=new Promise(resolve=>priv.ws.once('close',resolve));
+   const revokedCookie=cookie;
    const hashed=(await import('../cloudflare/core.mjs')).sha(cookie.slice('ls_session='.length));
    cli('d1','execute','livespace','--local','--command',"DELETE FROM sessions WHERE token_hash='"+hashed+"'");
    const roomDevice=await api('/auth/login','POST',{email:'admin@test.mn',password:'test-password-123'});cookie=roomDevice.res.headers.get('set-cookie').split(';')[0];
    assert.equal((await api('/admin/cafes/A','PATCH',{description:'Room revalidation',lng:106.923})).res.status,200);
    assert.equal(await revoked,1008);
+   assert.equal(await rejectionStatus(openRoom('A','admin',revokedCookie)),401);
    const updated=await editedSnapshot(pub,first,106.923);
    slow.ws.resume();assert.deepEqual(await editedSnapshot(slow,slowFirst,106.923),updated);
   }finally{slow.ws.resume();slow.ws.close();pub.ws.close();priv.ws.close();}

@@ -20,7 +20,7 @@ export async function menuRoute(req,env,limit,ctx) {
   if(r2Enabled(env)) {
    const user=owner?await session(env.DB,req):null;
    if(owner==='admin/' && !(user?.role==='admin' && user.is_super_admin)) fail(403,'forbidden','Permission denied');
-   if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,!owner);
+   if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,owner);
    if(owner&&['PUT','DELETE'].includes(req.method)) {
     const scope=await (owner==='admin/'?ownerScope:menuMediaScope)(env.DB,cafe,user);
     const mutate=async input=>json({item:await mutateMenuMedia(req,env,ctx,menu,cafe,entity,user,scope,input)});
@@ -32,7 +32,7 @@ export async function menuRoute(req,env,limit,ctx) {
   if(owner==='admin/') fail(404,'not_found','Image not found');
   const media=createMenuMedia({sql,menu,id,fail,storage:createMenuStorage(env)});
   const user=owner?await session(env.DB,req):null;
-  if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,!owner);
+  if(['GET','HEAD'].includes(req.method)) return readMenuMedia(req,env,ctx,cafe,entity,user,owner);
   if(owner&&['PUT','DELETE'].includes(req.method)){assertWritable(env);return json({item:await media[req.method==='PUT'?'replace':'remove'](cafe,entity,await body(req,1450000),user)});}
   fail(405,'method_not_allowed','Method not allowed');
  }

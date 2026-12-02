@@ -13,6 +13,7 @@ import {crc32} from 'node:zlib';
 import {performance} from 'node:perf_hooks';
 import {getPlatformProxy,unstable_dev} from 'wrangler';
 import {decodeImage,inspectImage} from '../shared/image-validation.mjs';
+import {d1Metrics} from '../cloudflare/resources.mjs';
 import {run,first,error,sha,session} from '../cloudflare/core.mjs';
 import {menuRoute} from '../cloudflare/menu.mjs';
 import {partner} from '../cloudflare/partner.mjs';
@@ -74,11 +75,14 @@ async function usage(scope='') {
 }
 const gallery='/owner/cafes/a/images/gallery',cover='/owner/cafes/a/images/cover';
 const menu='/owner/cafes/a/menu/products/product/image',publicMenu='/cafes/a/menu/products/product/image';
-const failR2=methods=>({...env,MEDIA_BUCKET:new Proxy(env.MEDIA_BUCKET,{get(target,key) {
-  if(methods.includes(key)) return async()=>{throw Error('binding failure');};
+const withR2=override=>({...env,MEDIA_BUCKET:new Proxy(env.MEDIA_BUCKET,{get(target,key) {
   const value=Reflect.get(target,key);
+  if(override[key]) return (...args)=>override[key](value.bind(target),...args);
   return typeof value==='function'?value.bind(target):value;
 }})});
+const failR2=methods=>withR2(Object.fromEntries(methods.map(method=>[
+  method,async()=>{throw Error('binding failure');}
+])));
 
 before(async()=>{
   dir=await mkdtemp(join(tmpdir(),'livespace-r2-test-'));
@@ -271,6 +275,14 @@ test('cover and gallery mutations preserve IDs, enforce permissions and clean up
   const unavailableImages={...env,IMAGES:{input(){throw Error('provider down');}}};
   assert.equal((await request(cover,'PUT',{image:image(png,'image/png'),version:created.version},'owner',unavailableImages)).status,503);
   assert.equal((await request(publicCover)).headers.get('etag'),before.headers.get('etag'));
+  const charged=await usage();
+  await run(env.DB,`CREATE TRIGGER fixture_image_update_failure BEFORE UPDATE ON cafe_images
+    BEGIN SELECT RAISE(ABORT,'fixture metadata unavailable'); END`);
+  try {
+    assert.equal((await request(cover,'PUT',{image:image(png,'image/png'),version:created.version},'owner')).status,500);
+  } finally {await run(env.DB,'DROP TRIGGER fixture_image_update_failure');}
+  assert.equal(await usage(),charged);
+  assert.equal((await request(publicCover)).headers.get('etag'),before.headers.get('etag'));
   const {image:updated}=await data(await request('/admin/cafes/a/images/cover','PUT',{
     image:image(png,'image/png'),version:created.version
   },'root'));
@@ -286,6 +298,25 @@ test('cover and gallery mutations preserve IDs, enforce permissions and clean up
   const {image:g}=await data(await request(gallery,'POST',{image:image(),position:7},'owner'),201);
   assert.equal((await data(await request('/cafes/a/images/gallery'))).images[0].position,7);
   assert.equal((await request('/owner/cafes/b/images/gallery/'+g.id,'DELETE',{version:g.version},'other')).status,404);
+  const privateGallery=g.url.slice('/api/v1'.length)+'?variant=thumbnail';
+  const etag=(await request(privateGallery,'HEAD',null,'owner')).headers.get('etag');
+  assert.ok(etag);
+  assert.equal((await request(privateGallery,'GET',null,'other',env,{'if-none-match':etag})).status,404);
+  const duringTransfer={...env,MEDIA_BUCKET:new Proxy(env.MEDIA_BUCKET,{get(target,key) {
+    if(key==='get') return async objectKey=>{
+      const object=await target.get(objectKey);
+      await run(env.DB,"UPDATE cafes SET owner_id='other' WHERE id='a'");
+      return object;
+    };
+    const value=Reflect.get(target,key);
+    return typeof value==='function'?value.bind(target):value;
+  }})};
+  try {
+    assert.equal((await request(privateGallery,'GET',null,'owner',duringTransfer)).status,404);
+    assert.equal((await request(privateGallery,'HEAD',null,'owner',env,{'if-none-match':etag})).status,404);
+    assert.equal((await request(privateGallery,'HEAD',null,'other',env,{'if-none-match':etag})).status,304);
+  } finally { await run(env.DB,"UPDATE cafes SET owner_id='owner' WHERE id='a'"); }
+  assert.equal((await request(privateGallery,'HEAD',null,'owner')).headers.get('etag'),etag);
   await data(await request(g.url.slice('/api/v1'.length),'DELETE',{version:g.version},'owner'));
   assert.equal((await request('/cafes/a/images/gallery/'+g.id)).status,404);
   await data(await request(cover,'DELETE',{version:updated.version},'owner'));
@@ -309,7 +340,39 @@ test('menu URLs stay stable, public cache follows publication and version, and p
     assert.equal(inspectImage(Buffer.from(await response.arrayBuffer())).mime,'image/webp');
     await Promise.all(waitUntil.splice(0));
     const outage=failR2(['get']);
-    assert.equal((await request(publicMenu,'GET',null,null,outage)).status,200);
+    let stats;
+    const originalMatch=globalThis.caches.default.match;
+    globalThis.caches.default.match=async req=>{
+      stats={queries:d1Metrics.queries,reads:d1Metrics.rowsRead,writes:d1Metrics.rowsWritten};
+      return originalMatch(req);
+    };
+    const cached=await request(publicMenu,'GET',null,null,outage);
+    assert.equal(cached.status,200);
+    await cached.arrayBuffer();
+    const overhead={queries:d1Metrics.queries-stats.queries,reads:d1Metrics.rowsRead-stats.reads,writes:d1Metrics.rowsWritten-stats.writes};
+    assert.equal(overhead.queries,1);
+    assert.equal(overhead.writes,0);
+    console.log('Public menu cache-hit final check',JSON.stringify(overhead));
+
+    globalThis.caches.default.match=async req=>{
+      const response=await originalMatch(req);
+      await run(env.DB,"UPDATE menu_categories SET published=0 WHERE id='cat'");
+      return response;
+    };
+    try {assert.equal((await request(publicMenu,'GET',null,null,outage)).status,404);}
+    finally {
+      globalThis.caches.default.match=originalMatch;
+      await run(env.DB,"UPDATE menu_categories SET published=1 WHERE id='cat'");
+    }
+
+    const duringReplacement=withR2({get:async(get,key)=>{
+      const object=await get(key);
+      await run(env.DB,"UPDATE menu_items SET image_ref=NULL WHERE id='product'");
+      return object;
+    }});
+    const active=(await first(env.DB,"SELECT image_ref FROM menu_items WHERE id='product'")).image_ref;
+    try {assert.equal((await request(menu,'GET',null,'owner',duringReplacement)).status,404);}
+    finally {await run(env.DB,"UPDATE menu_items SET image_ref=? WHERE id='product'",active);}
     assert.equal((await request(menu,'GET',null,'owner',outage)).status,503);
     assert.equal((await request(menu,'GET',null,'other')).status,404);
     assert.equal((await request(menu,'GET',null,'root')).headers.get('cache-control'),'private, no-cache');
@@ -441,6 +504,18 @@ test('migration dry-run, copy, resume, verify and cleanup preserve legacy refere
   assert.equal((await first(db,"SELECT image_ref FROM menu_items WHERE id='product'")).image_ref,menuId);
   assert.equal((await first(db,'SELECT id FROM cafes WHERE id=?',apply.cafe_id)).id,apply.cafe_id);
   const etag=(await request(privateURL,'GET',null,'owner')).headers.get('etag');
+  const noStorage=failR2(['get','head']);
+  const conditional={'if-none-match':etag};
+  assert.equal((await request(privateURL,'HEAD',null,'owner',noStorage,conditional)).status,304);
+  assert.equal((await request(privateURL,'HEAD',null,'other',noStorage,conditional)).status,404);
+  assert.equal((await request(privateURL,'HEAD',null,null,noStorage,conditional)).status,401);
+  const duringTransfer=withR2({get:async(get,key)=>{
+    const object=await get(key);
+    await run(db,"UPDATE cafes SET owner_id='other' WHERE id=?",apply.cafe_id);
+    return object;
+  }});
+  try {assert.equal((await request(privateURL,'GET',null,'owner',duringTransfer)).status,404);}
+  finally {await run(db,"UPDATE cafes SET owner_id='owner' WHERE id=?",apply.cafe_id);}
   const replacement=await request(privateURL,'PUT',{image:image(png,'image/png')},'owner',env,{'if-match':etag});
   await data(replacement);
   assert.equal((await request(privateURL,'GET',null,'owner')).headers.get('content-type'),'image/webp');
@@ -473,6 +548,13 @@ test('historical cover keeps its public URL, order and bytes on rerun and rollba
   assert.equal((await mode('copy')).status,'verified');
   assert.equal((await mode('verify')).status,'verified');
   await checkPhase(env);
+  const duringUnpublish=withR2({head:async(head,key)=>{
+    const object=await head(key);
+    await run(env.DB,"UPDATE cafe_photos SET ready=0 WHERE id='legacy-cover'");
+    return object;
+  }});
+  try {assert.equal((await request(endpoint,'HEAD',null,null,duringUnpublish)).status,404);}
+  finally {await run(env.DB,"UPDATE cafe_photos SET ready=1 WHERE id='legacy-cover'");}
   await checkPhase(frozen);
   assert.equal((await request(endpoint.replace('/cafes/','/owner/cafes/'),'GET',null,null,env)).status,401);
 });

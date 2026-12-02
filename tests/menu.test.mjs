@@ -85,7 +85,14 @@ test('HTTP menu ownership, CSRF, media signature validation and replacement',asy
  const imageUrl='/api/v1/cafes/menu-cafe/menu/products/'+p.id+'/image';
  const image=await guest.get(imageUrl);assert.equal(image.status,200);assert.equal(image.headers.get('content-type'),'image/jpeg');
  assert.equal((await guest.get(imageUrl,{'If-None-Match':image.headers.get('etag')})).status,304);
- await owner.patch(base+'/products/'+p.id,{version:p.version,published:false});
+ const uploads=server.app.deps.uploads,read=uploads.read;
+ uploads.read=async file=>{
+  const bytes=await read(file);
+  assert.equal((await owner.patch(base+'/products/'+p.id,{version:p.version,published:false})).status,200);
+  return bytes;
+ };
+ try {assert.equal((await guest.get(imageUrl,{'If-None-Match':image.headers.get('etag')})).status,404);}
+ finally {uploads.read=read;}
  assert.equal((await guest.get(imageUrl)).status,404);
  assert.equal((await owner.get(base+'/products/'+p.id+'/image')).status,200);
  }finally{await server.stop();}

@@ -11,10 +11,11 @@ export async function templatesRoute(req, env, limit) {
   if (list) { if (req.method !== 'GET') fail(405, 'method_not_allowed', 'Method not allowed'); limit('templates:' + (req.headers.get('cf-connecting-ip') || 'local'), 120, 60000); return json(await templates.list()); }
   const user = await session(env.DB, req); guard(user, 'admin');
   limit(`templates:${user.id}`, 60, 60000);
+  const authorize = async () => guard(await session(env.DB, req), 'admin');
   const id = m[1] ? decodeURIComponent(m[1]) : null, input = () => body(req, 72 * 1024);
-  if (!id && req.method === 'POST') return json({ template: await templates.create(await input()) }, 201);
-  if (id && m[2] && req.method === 'POST') return json({ template: await templates.duplicate(id, await input()) }, 201);
-  if (id && !m[2] && req.method === 'PUT') return json({ template: await templates.update(id, await input()) });
-  if (id && !m[2] && req.method === 'DELETE') return json(await templates.remove(id));
+  if (!id && req.method === 'POST') return json({ template: await templates.create(await input(), authorize) }, 201);
+  if (id && m[2] && req.method === 'POST') return json({ template: await templates.duplicate(id, await input(), authorize) }, 201);
+  if (id && !m[2] && req.method === 'PUT') return json({ template: await templates.update(id, await input(), authorize) });
+  if (id && !m[2] && req.method === 'DELETE') return json(await templates.remove(id, authorize));
   fail(405, 'method_not_allowed', 'Method not allowed');
 }

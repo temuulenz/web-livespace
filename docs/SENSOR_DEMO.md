@@ -8,7 +8,7 @@ From the repository root, on Node 22.13+:
 
 ```bash
 npm ci
-LS_DATA_DIR="$PWD/data/demo" npm run create-admin -- admin@example.mn 'YOUR_CHOSEN_PASSWORD'
+LS_DATA_DIR="$PWD/data/demo" npm run create-admin -- admin@example.mn
 LS_DATA_DIR="$PWD/data/demo" HOST=0.0.0.0 PORT=8080 npm start
 ```
 

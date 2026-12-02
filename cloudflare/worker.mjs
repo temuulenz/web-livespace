@@ -1,3 +1,6 @@
+import { createWindowLimiter } from '../shared/rate-limit.mjs';
+import { createQuotaAdmission, meterReads } from './quota-admission.mjs';
+import { createLoginVerifier } from '../server/services/login-security.mjs';
 import {enforceMediaMaintenance} from './r2-media.mjs';
 import {promotionsRoute} from './promotions.mjs';
 import {databaseReady,readinessPayload} from '../shared/readiness.mjs';
@@ -23,7 +26,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { ingest } from './ingest.mjs';
 import { partner } from './partner.mjs';
 import { resolveVisualizationLayout, ruleBasedProvider, VISUALIZATION_BODY_LIMIT } from '../server/services/visualization.mjs';
-import { all, first, run, batch, json, error, fail, body, credentials, hashPassword, verifyPassword, publicUser, guard, session, isQuotaError, startSession, now, id, token, sha, parse, deviceAuth } from './core.mjs';
+import { all, first, run, batch, json, error, fail, body, credentials, hashPassword, verifyPassword, publicUser, guard, session, isQuotaError, startSession, now, id, token, sha, parse, rateLimited, deviceAuth } from './core.mjs';
 import { cafeView as rawCafeView, cafeCatalogue, ownerCatalogue, adminDeviceCounts, liveUpdate, ownerView as rawOwnerView, ownerSafeView, deviceView as rawDeviceView } from './views.mjs';
 import { hourlyReport, hourlyReportRange } from '../shared/hourly-cafe-report.mjs';
 import { createSensorHistory } from './history.mjs';
@@ -34,8 +37,12 @@ export { SensorGateway } from './sensors.mjs';
 
 // Isolate-local limiter supplements Cloudflare's platform protections. It is not
 // an account-wide admission limit; production rollout must account for this.
-const buckets=new Map();
-function limit(key,max,ms) {const t=Date.now();if(buckets.size>10000)for(const [k,b]of buckets)if(b.until<t)buckets.delete(k);let b=buckets.get(key);if(!b || b.until<t){b={count:0,until:t+ms};buckets.set(key,b);}if(++b.count>max)fail(429,'rate_limited','Too many requests');}
+const retryAfter=createWindowLimiter();
+const verifyLogin=createLoginVerifier();
+function limit(key,max,ms) {
+ const wait=retryAfter(key,max,ms);
+ if(wait)rateLimited(wait);
+}
 const routeId=(p,re)=>re.exec(p)?.slice(1).map(x=>x===undefined?undefined:decodeURIComponent(x));
 async function createUser(db,input,role,auth,onCreate) {
  const x=credentials(input);if(await first(db,'SELECT id FROM users WHERE email=?',x.email))fail(409,'email_taken','Email already registered');
@@ -53,7 +60,7 @@ async function createUser(db,input,role,auth,onCreate) {
  }
  return u;
 }
-async function handle(req,env,historyCache=new Map(),profiles,ctx) {
+async function handle(req,env,historyCache=new Map(),profiles,ctx,admit) {
  const u=new URL(req.url),p=u.pathname,m=req.method,db=env.DB,query=Object.fromEntries(u.searchParams);
  const expectedIntervalSec=Number(env.LS_SENSOR_EXPECTED_INTERVAL_SEC || 15),staleAfterSec=Number(env.LS_SENSOR_STALE_AFTER_SEC || 30);
  const cafeView=(db,row)=>rawCafeView(db,row,staleAfterSec),ownerView=(db,row)=>rawOwnerView(db,row,staleAfterSec),deviceView=(db,d)=>rawDeviceView(db,d,staleAfterSec);
@@ -62,6 +69,8 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   if(u.protocol!=='https:'&&!['127.0.0.1','localhost','[::1]'].includes(u.hostname))fail(426,'secure_transport_required','Use WSS');
   if(!/^\/ws\/browser\/[^/]+$/.test(p))fail(404,'not_found','Room not found');
   const cafe=decodeURIComponent(p.split('/').at(-1));if(!/^[A-Za-z0-9_.:-]{1,80}$/.test(cafe))fail(400,'bad_subscription','Invalid cafe');
+  if(req.headers.get('origin')!==u.origin)fail(403,'bad_origin','WebSocket origin rejected');
+  if(req.headers.get('upgrade')?.toLowerCase()!=='websocket')fail(426,'upgrade_required','WebSocket required');
   limit('browser-upgrade:'+(req.headers.get('cf-connecting-ip')||'local'),1000,60000);
   return env.BROWSER_ROOMS.get(env.BROWSER_ROOMS.idFromName('cafe:'+cafe)).fetch(req);
  }
@@ -92,24 +101,34 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   return json(await env.ANALYTICS.get(env.ANALYTICS.idFromName('analytics:'+valid.cafeId)).collect(input),202);
  }
  if(p==='/api/v1/ingest/measurements' && m==='POST')return ingest(req,db,limit,env,ctx);
- if(p==='/api/v1/ready'&&m==='GET'){const ok=await databaseReady({first:q=>first(db,q)});return json(readinessPayload(ok),ok?200:503);}
+ if(p==='/api/v1/ready'&&m==='GET')return admit('ready',async()=>{
+  const ok=await databaseReady({first:q=>first(db,q)});return json(readinessPayload(ok),ok?200:503);
+ });
  if(p==='/api/v1/health') {
+  if(m!=='GET')fail(405,'method_not_allowed','Method not allowed');
   try {await first(db,'SELECT id FROM devices LIMIT 1');await first(db,'SELECT message_id FROM sensor_receipts LIMIT 1');await first(db,'SELECT photo_id FROM photo_bytes LIMIT 1');return json({ok:true,api:'1',time:now(),deployment:'cloudflare',database:'d1',sensorGateway:!!env.SENSORS,transport:'polling',schema:5});}
   catch(e){if(isQuotaError(e))throw e;return json({ok:false,api:'1',deployment:'cloudflare',database:'unavailable_or_unmigrated'},503);}
  }
  if(p==='/api/v1/config')return json({poll_interval_sec:Number(env.LS_POLL_INTERVAL_SEC || 10),stale_after_sec:900,sensor_stale_after_sec:staleAfterSec,sensor_expected_interval_sec:expectedIntervalSec,stream_enabled:false,browser_realtime:env.LS_BROWSER_REALTIME_ENABLED==='1'&&!!env.BROWSER_ROOMS});
  if(p==='/api/v1/stream')return json({error:{code:'polling_required',message:'Use /api/v1/live polling'}},503,{'Retry-After':'60'});
- if((p==='/api/v1/cafes' || p==='/api/v1/live') && m==='GET') {
-  const rows=await all(db,"SELECT * FROM cafes WHERE status='active' ORDER BY sort_order,created_at");const cafes=await cafeCatalogue(db,rows,staleAfterSec);
+ if((p==='/api/v1/cafes' || p==='/api/v1/live') && m==='GET')return admit('catalogue',async observe=>{
+  const metered=meterReads(db,observe);
+  const rows=await all(metered,"SELECT * FROM cafes WHERE status='active' ORDER BY sort_order,created_at");
+  const cafes=await cafeCatalogue(metered,rows,staleAfterSec);
   return json(p.endsWith('/live')?{updates:cafes.filter(c=>c.live.mode!=='demo').map(liveUpdate),server_time:now()}:{cafes,server_time:now()});
- }
+ });
  const profile=routeId(p,/^\/api\/v1\/cafes\/([^/]+)\/profile$/);
  if(profile && m==='GET') {
   const value=await profiles.get(profile[0],()=>first(db,"SELECT id,name,category,district,address,hours,description FROM cafes WHERE id=? AND status='active'",profile[0]));
   if(!value)fail(404,'not_found','Cafe not found');return json({profile:value});
  }
  let a=routeId(p,/^\/api\/v1\/cafes\/([^/]+)$/);
- if(a && m==='GET'){const row=await first(db,"SELECT * FROM cafes WHERE id=? AND status='active'",a[0]);if(!row)fail(404,'not_found','Cafe not found');return json({cafe:await cafeView(db,row)});}
+ if(a && m==='GET')return admit('detail',async observe=>{
+  const metered=meterReads(db,observe);
+  const row=await first(metered,"SELECT * FROM cafes WHERE id=? AND status='active'",a[0]);
+  if(!row)fail(404,'not_found','Cafe not found');
+  return json({cafe:await cafeView(metered,row)});
+ });
  const user=await session(db,req);
  const mediaAdmin=await mediaAdminRoute(req,env,user,limit);if(mediaAdmin)return mediaAdmin;
  const historicalMedia=await historicalCafeMediaRoute(req,env,user,ctx);if(historicalMedia)return historicalMedia;
@@ -155,11 +174,16 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   fail(405,'method_not_allowed','Method not allowed');
  }
 
- const partnerResponse=await partner(req,db,user,registerUser,limit,env);if(partnerResponse)return partnerResponse;
+ const partnerResponse=await partner(req,db,user,registerUser,limit,env,admit);if(partnerResponse)return partnerResponse;
  if(p==='/api/v1/auth/register' && m==='POST') {if(env.LS_PUBLIC_REGISTRATION_ENABLED!=='1')fail(403,'registration_disabled','Contact LiveSpace to create an account');limit(`register:${req.headers.get('cf-connecting-ip')}`,10,3600000);const user=await registerUser(db,await body(req));return json({user:publicUser(user)},201,{'Set-Cookie':await startSession(db,user.id,req)});}
  if(p==='/api/v1/auth/login' && m==='POST') {
-  limit(`login:${req.headers.get('cf-connecting-ip')}`,20,900000);const x=await body(req);const found=typeof x.email==='string'?await first(db,`SELECT u.*, ${SUPER_ADMIN_SELECT} FROM users u WHERE email=?`,x.email.trim().toLowerCase()):null;
-  if(!found || found.disabled_at || typeof x.password!=='string' || x.password.length>200 || !await auth.passwordVerify(x.password,found.password_hash))fail(401,'invalid_credentials','Invalid email or password');
+  limit(`login:${req.headers.get('cf-connecting-ip')}`,20,900000);
+  const found=await verifyLogin(await body(req),{
+   lookup:email=>first(db,`SELECT u.*, ${SUPER_ADMIN_SELECT} FROM users u WHERE email=?`,email),
+   verify:(password,hash)=>auth.passwordVerify(password,hash),
+   onLimit:rateLimited
+  });
+  if(!found)fail(401,'invalid_credentials','Invalid email or password');
   return json({user:publicUser(found)},200,{'Set-Cookie':await startSession(db,found.id,req,found.auth_version)});
  }
  if(p==='/api/v1/auth/me'){guard(user);return json({user:publicUser(user)});}
@@ -174,20 +198,39 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
  }
  a=routeId(p,/^\/api\/v1\/(?:(owner|admin)\/)?cafes\/([^/]+)\/sensor-history$/);
  if(a && m==='GET') {
-  const [scope,cafeId]=a;const row=await first(db,'SELECT id,owner_id,status,data_mode FROM cafes WHERE id=?',cafeId);
-  if(scope==='admin')guard(user,'admin');else if(scope==='owner'){guard(user,'owner','admin');if(row && row.owner_id!==user.id && user.role!=='admin')fail(404,'not_found','Cafe not found');}
-  else {limit(`history:${req.headers.get('cf-connecting-ip')}`,120,60000);if(row?.status!=='active' || row.data_mode!=='live')fail(404,'not_found','Cafe not found');}
-  if(!row)fail(404,'not_found','Cafe not found');
+  const [scope,cafeId]=a;
+  const authorize=async actor=>{
+   if(scope) guard(actor,...(scope==='admin'?['admin']:['owner','admin']));
+   const row=await first(db,'SELECT id,owner_id,status,data_mode FROM cafes WHERE id=?',cafeId);
+   if(!row || (!scope && (row.status!=='active'||row.data_mode!=='live'))
+     || (scope==='owner' && actor.role!=='admin' && row.owner_id!==actor.id))fail(404,'not_found','Cafe not found');
+  };
+  if(!scope)limit(`history:${req.headers.get('cf-connecting-ip')}`,120,60000);
+  await authorize(user);
   // Authorization above is deliberately outside result caching, including hits.
-  const key=JSON.stringify([cafeId,!!scope,Object.entries(query).sort()]);
+  const config={sensorExpectedIntervalSec:expectedIntervalSec,sensorStaleAfterSec:staleAfterSec};
+  const selection=createSensorHistory(db,config).options(query);
+  // Only parameters that shape the result affect cache identity. A missing
+  // date remains relative, as in the existing shared ten-minute cache.
+  const key=JSON.stringify([cafeId,!!scope,selection.source,selection.interval,selection.limit,
+   query.since?selection.from:null,query.until?selection.to:null,selection.deviceId]);
   let cached=historyCache.get(key);
   if(!cached || cached.until<=Date.now()) {
-   if(historyCache.size>=128)historyCache.delete(historyCache.keys().next().value);
-   const promise=createSensorHistory(db,{sensorExpectedIntervalSec:expectedIntervalSec,sensorStaleAfterSec:staleAfterSec}).read(cafeId,query,{privateView:!!scope});
-   cached={until:Date.now()+600000,promise};historyCache.set(key,cached);
-   promise.catch(()=>{if(historyCache.get(key)===cached)historyCache.delete(key);});
+   const entry={until:Date.now()+600000};
+   entry.promise=admit(scope?'privateHistory':'publicHistory',async observe=>{
+    if(historyCache.size>=128)historyCache.delete(historyCache.keys().next().value);
+    historyCache.set(key,entry);
+    const data=await createSensorHistory(meterReads(db,observe),config).read(cafeId,query,{privateView:!!scope,selection});
+    entry.data=data;
+    return data;
+   });
+   entry.promise.catch(()=>{if(historyCache.get(key)===entry)historyCache.delete(key);});
+   cached=entry;
   }
-  return json(await cached.promise);
+  if(cached.data)return json(cached.data);
+  const data=await cached.promise;
+  if(scope)await authorize(await session(db,req));
+  return json(data);
  }
  const report=routeId(p,/^\/api\/v1\/owner\/cafes\/([^/]+)\/report$/);
  if(report && m==='GET'){
@@ -200,9 +243,9 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   const row=await authorize(user);
   limit(`owner-report:${user.id}`,60,60000);
   const range=hourlyReportRange(query,fail);
-  const data=row.data_mode==='demo'||range.since===range.until?null:await createSensorHistory(db,{
-   sensorExpectedIntervalSec:expectedIntervalSec,sensorStaleAfterSec:staleAfterSec
-  }).read(row.id,range,{privateView:true,aggregatesOnly:true});
+  const data=row.data_mode==='demo'||range.since===range.until?null:await admit('privateHistory',observe=>
+   createSensorHistory(meterReads(db,observe),{sensorExpectedIntervalSec:expectedIntervalSec,sensorStaleAfterSec:staleAfterSec})
+    .read(row.id,range,{privateView:true,aggregatesOnly:true}));
   await authorize(await session(db,req));
   return json(hourlyReport(range,data));
  }
@@ -217,12 +260,13 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx) {
   guard(user,'admin');
   const secureBatch=entries=>authorizedBatch({batch:entries=>batch(db,entries)},fail,user,null,'admin',entries);
   const secureRun=(q,...args)=>secureBatch([[q,...args]]);
-  if(p==='/api/v1/admin/overview' && m==='GET') {
-   const count=async(sql,...args)=>(await first(db,sql,...args)).n;
-   const cafeCounts=await first(db,"SELECT COUNT(*) AS cafes,COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM cafes");
-   const deviceCounts=await adminDeviceCounts(db,staleAfterSec);
+  if(p==='/api/v1/admin/overview' && m==='GET')return admit('overview',async observe=>{
+   const metered=meterReads(db,observe);
+   const count=async(sql,...args)=>(await first(metered,sql,...args)).n;
+   const cafeCounts=await first(metered,"SELECT COUNT(*) AS cafes,COUNT(CASE WHEN status='active' THEN 1 END) AS active FROM cafes");
+   const deviceCounts=await adminDeviceCounts(metered,staleAfterSec);
    return json({...cafeCounts,pending_applications:await count("SELECT COUNT(*) n FROM applications a JOIN cafes c ON c.id=a.cafe_id WHERE c.status NOT IN ('active','rejected')"),owners:await count("SELECT COUNT(*) n FROM users WHERE role='owner'"),...deviceCounts,measurements_24h:await count('SELECT COUNT(*) n FROM measurements WHERE received_at>?',new Date(Date.now()-86400000).toISOString()),stream_clients:0,config:{poll_interval_sec:10,stale_after_sec:900,device_offline_sec:600,visualization_provider:'manual'}});
-  }
+  });
   if(p==='/api/v1/admin/applications' && m==='GET')return json({applications:(await all(db,`SELECT a.id,a.cafe_id,a.created_at,a.form,a.owner_id IS NOT NULL has_owner,c.status,c.name,u.email owner_email,(SELECT COUNT(*) FROM application_photos p WHERE p.application_id=a.id) photo_count FROM applications a JOIN cafes c ON c.id=a.cafe_id LEFT JOIN users u ON u.id=a.owner_id ORDER BY a.created_at DESC`)).map(r=>({...r,has_owner:!!r.has_owner,form:parse(r.form,{})}))});
   if(p==='/api/v1/admin/cafes' && m==='GET')return json({cafes:await all(db,`SELECT c.*,u.email owner_email,(SELECT COUNT(*) FROM devices d WHERE d.cafe_id=c.id AND d.revoked_at IS NULL) device_count,(SELECT MAX(ts) FROM measurements m WHERE m.cafe_id=c.id) last_measurement_at,(SELECT id FROM applications a WHERE a.cafe_id=c.id LIMIT 1) application_id,json_extract(c.visualization,'$.status') visualization_status FROM cafes c LEFT JOIN users u ON u.id=c.owner_id ORDER BY sort_order,created_at`)});
   // Register a café from the admin dashboard: the same rules and response as server/routes/admin.mjs.
@@ -308,7 +352,7 @@ export class AppBackend extends DurableObject {
  // This existing singleton DO owns disposable public live state and shared history
  // results. D1 remains the durable source and only credential store. No private
  // response or authorization decision enters the public cache.
- constructor(ctx,env) { super(ctx,env);this.ctx=ctx;this.env=env;this.cache=new Map();this.historyCache=new Map();this.pending=new Map();this.quotaUntil=0;this.generation=0;this.profiles=new PublicProfileCache({kv:env.PUBLIC_CACHE,storage:ctx.storage,enabled:env.LS_KV_PUBLIC_ENABLED==='1'}); }
+ constructor(ctx,env) { super(ctx,env);this.ctx=ctx;this.env=env;this.admit=createQuotaAdmission();this.cache=new Map();this.historyCache=new Map();this.pending=new Map();this.quotaUntil=0;this.generation=0;this.profiles=new PublicProfileCache({kv:env.PUBLIC_CACHE,storage:ctx.storage,enabled:env.LS_KV_PUBLIC_ENABLED==='1'}); }
  async fetch(req) {
   const u=new URL(req.url),p=u.pathname;
   const publicPath=p==='/api/v1/live' || p==='/api/v1/cafes' || /^\/api\/v1\/cafes\/[^/]+$/.test(p);
@@ -319,7 +363,7 @@ export class AppBackend extends DurableObject {
     const generation=this.generation,pendingKey=generation+':'+key;
     const saved=this.cache.get(key);if(saved?.until>Date.now())return saved.response.clone();
     if(this.pending.has(pendingKey))return (await this.pending.get(pendingKey)).clone();
-    const task=handle(req,this.env,this.historyCache,this.profiles,this.ctx).then(response=>{
+    const task=handle(req,this.env,this.historyCache,this.profiles,this.ctx,this.admit).then(response=>{
      if(response.ok && generation===this.generation){if(this.cache.size>=256)this.cache.delete(this.cache.keys().next().value);this.cache.set(key,{until:Date.now()+ttl,response:response.clone()});}
      return response;
     }).finally(()=>this.pending.delete(pendingKey));
@@ -329,19 +373,27 @@ export class AppBackend extends DurableObject {
    // public projections so disabling devices/hiding cafes cannot serve old state.
    const deviceMutation=req.method!=='GET'?/^\/api\/v1\/admin\/devices\/([^/]+)/.exec(p):null;
    const previous=deviceMutation?await first(this.env.DB,'SELECT cafe_id FROM devices WHERE id=?',decodeURIComponent(deviceMutation[1])):null;
-   const response=await handle(req,this.env,this.historyCache,this.profiles,this.ctx);
+   const response=await handle(req,this.env,this.historyCache,this.profiles,this.ctx,this.admit);
    if(req.method!=='GET' && response.ok && !/^\/api\/v1\/(?:(?:owner|admin)\/)?cafes\/[^/]+\/(?:menu|inventory|reviews|ratings|promotions)(?:\/|$)/.test(p)){if(previous)this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,previous.cafe_id)).catch(()=>{}));this.generation++;this.cache.clear();const cafe=/^\/api\/v1\/(?:admin\/|owner\/)?cafes\/([^/]+)/.exec(p)?.[1];if(cafe){const id=decodeURIComponent(cafe);await this.profiles.invalidate(id);this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,id,true)).catch(()=>{}));}}
    return response;
   }catch(e){if(isQuotaError(e))this.quotaUntil=Date.now()+900000;return error(e);}
  }
 }
 export default {async fetch(req,env,ctx){try{
- if(req.method==='GET' && new URL(req.url).pathname==='/api/v1/config' && globalThis.caches?.default){
+ const path=new URL(req.url).pathname;
+ if((path.startsWith('/api/')||path.startsWith('/ws/')) && path.includes('%')){
+  try { decodeURI(path); } catch { fail(400,'bad_request','Invalid request path encoding'); }
+ }
+ if(req.method==='GET' && path==='/api/v1/config' && globalThis.caches?.default){
   const cached=await caches.default.match(req);if(cached)return cached;
   const response=await env.BACKEND.get(env.BACKEND.idFromName('application')).fetch(req);
   if(response.ok){const copy=new Response(response.body,response);copy.headers.set('Cache-Control','public, max-age=60');ctx.waitUntil(caches.default.put(req,copy.clone()));return copy;}
   return response;
  }
- if(new URL(req.url).pathname.startsWith('/api/'))return env.BACKEND.get(env.BACKEND.idFromName('application')).fetch(req);
+ if(req.method==='HEAD' && path==='/api/v1/health'){
+  const response=await env.BACKEND.get(env.BACKEND.idFromName('application')).fetch(new Request(req,{method:'GET'}));
+  return new Response(null,{status:response.status,headers:response.headers});
+ }
+ if(path.startsWith('/api/'))return env.BACKEND.get(env.BACKEND.idFromName('application')).fetch(req);
  return await handle(req,env);
 }catch(e){return error(e);}}};

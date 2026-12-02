@@ -73,33 +73,38 @@ export function createTemplateStore({ kv, file, fail, now = () => new Date().toI
       }
     },
     async get(id) { const b = builtIn(id); if (b) return copy(b); need(); const t = await fresh(key(id)); if (!t) fail(404, 'not_found', 'Загвар олдсонгүй.'); return t; },
-    create(input) { return serial(async () => {
+    create(input, authorize) { return serial(async () => {
       need(); const template = valid(input);
       if (builtIn(template.id) || await fresh(key(template.id))) fail(409, 'template_exists', 'Ийм id-тай загвар аль хэдийн байна.');
       const entries = await index(); if (entries.length >= MAX_TEMPLATES) fail(409, 'too_many_templates', `Хамгийн ихдээ ${MAX_TEMPLATES} загвар.`);
       template.updated_at = now();
+      if(authorize) await authorize();
       return save(template, [...entries, { id: template.id, name: template.name, updated_at: template.updated_at }]);
     }); },
-    update(id, input) { return serial(async () => {
+    update(id, input, authorize) { return serial(async () => {
       if (builtIn(id)) fail(403, 'built_in_template', 'Суурь загварыг өөрчлөх боломжгүй. Хуулбарлаад засна уу.');
       need(); if (!await fresh(key(id))) fail(404, 'not_found', 'Загвар олдсонгүй.');
       const template = valid({ ...input, id }); template.updated_at = now();
-      return save(template, [...(await index()).filter(e => e.id !== id), { id, name: template.name, updated_at: template.updated_at }]);
+      const entries = (await index()).filter(e => e.id !== id);
+      if(authorize) await authorize();
+      return save(template, [...entries, { id, name: template.name, updated_at: template.updated_at }]);
     }); },
-    remove(id) { return serial(async () => {
+    remove(id, authorize) { return serial(async () => {
       if (builtIn(id)) fail(403, 'built_in_template', 'Суурь загварыг устгах боломжгүй.');
       need(); if (!await fresh(key(id))) fail(404, 'not_found', 'Загвар олдсонгүй.');
       // The saved versions stay (history); cafés that used the template keep their copy.
-      await write(INDEX, (await index()).filter(e => e.id !== id));
+      const entries = (await index()).filter(e => e.id !== id);
+      if(authorize) await authorize();
+      await write(INDEX, entries);
       await store.delete(key(id));
       return { ok: true, id };
     }); },
-    async duplicate(id, input = {}) {
+    async duplicate(id, input = {}, authorize) {
       const source = await this.get(id), taken = new Set([...BUILT_INS.map(t => t.id), ...(await index()).map(e => e.id)]);
       let newId = typeof input.id === 'string' && input.id ? input.id : `${id.slice(0, 34)}-copy`, n = 2;
       if (!input.id) while (taken.has(newId)) newId = `${id.slice(0, 32)}-copy-${n++}`;
       const name = typeof input.name === 'string' && input.name.trim() ? input.name : `${source.name} (хуулбар)`.slice(0, TEMPLATE_LIMITS.name);
-      return this.create({ ...source, id: newId, name, builtIn: false });
+      return this.create({ ...source, id: newId, name, builtIn: false }, authorize);
     }
   };
 }

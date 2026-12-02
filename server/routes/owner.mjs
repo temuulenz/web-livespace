@@ -72,7 +72,7 @@ export function register(router, deps) {
       if (total >= APPLICATION_PHOTO_LIMIT) throw new HttpError(409, 'photo_limit', 'An application can have at most four photos');
     };
     checkCapacity(count.get(app.id));
-    const body = await readJson(ctx, 4 * Math.ceil(config.maxPhotoBytes / 3) + 2048, { respondOnLimit: true });
+    const body = await readJson(ctx, 4 * Math.ceil(config.maxPhotoBytes / 3) + 2048);
     if (Object.keys(body).some(key => key !== 'image')) throw new HttpError(422, 'validation_failed', 'Invalid image fields');
     const photo = decodePhoto(body.image, config.maxPhotoBytes);
     const id = newId('pho'), file = await uploads.save(app.id, id, photo);

@@ -1,3 +1,4 @@
+import { clientAddress } from './auth.mjs';
 import { WebSocketServer, WebSocket } from 'ws';
 import { HttpError } from './http.mjs';
 import { SENSOR_ID } from './telemetry-schema.mjs';
@@ -19,14 +20,8 @@ export function createSensorGateway(server, { db, config, sensors, limit }) {
     const status = error instanceof HttpError ? error.status : 500;
     const body = JSON.stringify({ error: { code: error instanceof HttpError ? error.code : 'internal', message: error instanceof HttpError ? error.message : 'Internal server error' } });
     const reason = { 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found', 409: 'Conflict', 429: 'Too Many Requests', 503: 'Service Unavailable' }[status] || 'Error';
-    socket.end(`HTTP/1.1 ${status} ${reason}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
-  }
-  function authorize(connection) {
-    const current = sensors.authenticate(connection.authorization);
-    if (current.id !== connection.device.id || current.cafe_id !== connection.device.cafe_id || sensors.source(current) !== sensors.source(connection.device)) {
-      throw new HttpError(403, 'device_assignment_changed', 'Device assignment changed; reconnect');
-    }
-    return current;
+    const retry = status === 429 && error.retryAfter ? `Retry-After: ${error.retryAfter}\r\n` : '';
+    socket.end(`HTTP/1.1 ${status} ${reason}\r\nContent-Type: application/json\r\nConnection: close\r\n${retry}Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
   }
   function status(connection) {
     const last = db.prepare('SELECT last_seen_at FROM devices WHERE id = ?').get(connection.device.id);
@@ -46,13 +41,13 @@ export function createSensorGateway(server, { db, config, sensors, limit }) {
       if (url.search) throw new HttpError(403, 'query_not_allowed', 'Use the Authorization header');
       const secure = req.socket.encrypted || (config.trustProxy && req.headers['x-forwarded-proto'] === 'https');
       if (config.production && !secure) throw new HttpError(403, 'wss_required', 'Production sensors require WSS');
-      const ip = (config.trustProxy && req.headers['x-forwarded-for']?.split(',')[0].trim()) || socket.remoteAddress || '';
+      const ip = clientAddress(req, config.trustProxy);
       limit(`sensor-upgrade:${ip}`, 60, 60000);
       const device = sensors.authenticate(req.headers.authorization);
       if (connections.has(device.id)) throw new HttpError(409, 'device_connected', 'This device already has a connection');
       if (connections.size >= config.sensorMaxConnections) throw new HttpError(503, 'connection_limit', 'Sensor connection limit reached');
       wss.handleUpgrade(req, socket, head, ws => {
-        const connection = { ws, device, authorization: req.headers.authorization, alive: true, connectedAt: new Date().toISOString(), errors: 0 };
+        const connection = { ws, device, alive: true, connectedAt: new Date().toISOString(), errors: 0 };
         connections.set(device.id, connection);
         ws.on('error', () => {}); // Framing/size errors close through ws itself.
         ws.on('pong', () => { connection.alive = true; });
@@ -64,7 +59,7 @@ export function createSensorGateway(server, { db, config, sensors, limit }) {
         ws.on('message', (data, binary) => {
           let input, result, current;
           try {
-            current = authorize(connection);
+            current = sensors.authenticateConnection(connection.device);
             limit(`sensor-message:${device.id}`, config.sensorRatePerMinute, 60000);
             if (binary) throw new HttpError(415, 'json_only', 'Only UTF-8 JSON text telemetry is accepted');
             try { input = JSON.parse(data.toString('utf8')); }
@@ -89,7 +84,7 @@ export function createSensorGateway(server, { db, config, sensors, limit }) {
   server.on('upgrade', upgrade);
   function sweep() {
     for (const connection of connections.values()) {
-      try { authorize(connection); }
+      try { sensors.authenticateConnection(connection.device); }
       catch { connection.ws.close(1008, 'Device authorization changed'); continue; }
       if (!connection.alive) { connection.ws.terminate(); continue; }
       connection.alive = false;

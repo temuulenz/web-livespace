@@ -153,7 +153,7 @@ export function register(router, deps) {
 
   router.put('/api/v1/admin/cafes/:id/visualization', async ctx => {
     admin(ctx);
-    const body = await readJson(ctx, VISUALIZATION_BODY_LIMIT, { respondOnLimit: true });
+    const body = await readJson(ctx, VISUALIZATION_BODY_LIMIT);
     if (!VIS_STATUSES.some(([key]) => key === body.status)) throw badRequest('status must be not_started, in_progress or ready');
     const visualization = authorizedWrite(db, ctx.user, null, 'admin', () => {
       const row = getCafe(ctx.params.id);

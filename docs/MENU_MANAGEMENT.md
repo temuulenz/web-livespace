@@ -2,7 +2,7 @@
 
 Implemented in shared/business/menu.mjs and menu-media.mjs, with thin Node and Cloudflare adapters. No frontend changes. D1 migration 0009 and Node migration 5 are additive. Existing Phase 7.1/7.2 work is preserved. Stable IDs support future order references; no orders exist.
 
-All owner routes start `/api/v1/owner/cafes/{cafe}/menu`. Existing cookie session is required; role owner or admin AND actual cafe owner_id equality. Administrative role alone does not grant menu ownership. Cross-tenant requests return 404. Writes require same-origin requests under existing session/CSRF policy. All routes are limited to 120 requests/minute per process/isolate and client IP (not a distributed abuse limit). JSON bodies are 16 KiB except image upload (1,450,000 bytes). Errors use existing `{error:{code,message}}` envelopes.
+All owner routes start `/api/v1/owner/cafes/{cafe}/menu`. An existing cookie session is required. Owners may maintain their assigned cafés, and administrators may maintain the menu of any café through these routes. The café and nested entity must still match. Cross-tenant requests return 404. Writes require same-origin requests under existing session/CSRF policy. All routes are limited to 120 requests/minute per process/isolate and client IP (not a distributed abuse limit). JSON bodies are 16 KiB except image upload (1,450,000 bytes). Errors use existing `{error:{code,message}}` envelopes.
 
 | Method | Suffix | Request | Success |
 |---|---|---|---|
