@@ -33,6 +33,7 @@ import { createSensorHistory } from './history.mjs';
 import { SENSOR_ID } from '../server/lib/telemetry-schema.mjs';
 import { cafeLocation, hasGps, requireCafeLocation } from '../shared/cafe-location.mjs';
 import { parseHours, SETUP_STATUSES, NEW_CAFE_STATUSES } from '../js/live/levels.js';
+import { sensorControlRoute } from './sensor-control.mjs';
 export { SensorGateway } from './sensors.mjs';
 
 // Isolate-local limiter supplements Cloudflare's platform protections. It is not
@@ -43,6 +44,7 @@ function limit(key,max,ms) {
  const wait=retryAfter(key,max,ms);
  if(wait)rateLimited(wait);
 }
+const DEVICE_CONTROL_PATH=/^\/api\/v1\/admin\/devices\/([^/]+)\/control$/;
 const routeId=(p,re)=>re.exec(p)?.slice(1).map(x=>x===undefined?undefined:decodeURIComponent(x));
 async function createUser(db,input,role,auth,onCreate) {
  const x=credentials(input);if(await first(db,'SELECT id FROM users WHERE email=?',x.email))fail(409,'email_taken','Email already registered');
@@ -130,6 +132,9 @@ async function handle(req,env,historyCache=new Map(),profiles,ctx,admit) {
   return json({cafe:await cafeView(metered,row)});
  });
  const user=await session(db,req);
+ const control=routeId(p,DEVICE_CONTROL_PATH);
+ if(control && (m==='GET' || m==='POST'))return sensorControlRoute(req,env,user,control[0],limit);
+
  const mediaAdmin=await mediaAdminRoute(req,env,user,limit);if(mediaAdmin)return mediaAdmin;
  const historicalMedia=await historicalCafeMediaRoute(req,env,user,ctx);if(historicalMedia)return historicalMedia;
  const cafeMedia=await cafeMediaRoute(req,env,user,ctx,limit);if(cafeMedia)return cafeMedia;
@@ -371,10 +376,10 @@ export class AppBackend extends DurableObject {
    }
    // Auth and management always execute. Successful mutations invalidate cached
    // public projections so disabling devices/hiding cafes cannot serve old state.
-   const deviceMutation=req.method!=='GET'?/^\/api\/v1\/admin\/devices\/([^/]+)/.exec(p):null;
+   const deviceMutation=req.method!=='GET'?/^\/api\/v1\/admin\/devices\/([^/]+)(?:\/token)?$/.exec(p):null;
    const previous=deviceMutation?await first(this.env.DB,'SELECT cafe_id FROM devices WHERE id=?',decodeURIComponent(deviceMutation[1])):null;
    const response=await handle(req,this.env,this.historyCache,this.profiles,this.ctx,this.admit);
-   if(req.method!=='GET' && response.ok && !/^\/api\/v1\/(?:(?:owner|admin)\/)?cafes\/[^/]+\/(?:menu|inventory|reviews|ratings|promotions)(?:\/|$)/.test(p)){if(previous)this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,previous.cafe_id)).catch(()=>{}));this.generation++;this.cache.clear();const cafe=/^\/api\/v1\/(?:admin\/|owner\/)?cafes\/([^/]+)/.exec(p)?.[1];if(cafe){const id=decodeURIComponent(cafe);await this.profiles.invalidate(id);this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,id,true)).catch(()=>{}));}}
+   if(req.method!=='GET' && response.ok && !DEVICE_CONTROL_PATH.test(p) && !/^\/api\/v1\/(?:(?:owner|admin)\/)?cafes\/[^/]+\/(?:menu|inventory|reviews|ratings|promotions)(?:\/|$)/.test(p)){if(previous)this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,previous.cafe_id)).catch(()=>{}));this.generation++;this.cache.clear();const cafe=/^\/api\/v1\/(?:admin\/|owner\/)?cafes\/([^/]+)/.exec(p)?.[1];if(cafe){const id=decodeURIComponent(cafe);await this.profiles.invalidate(id);this.ctx.waitUntil(Promise.resolve(notifyCafe(this.env,id,true)).catch(()=>{}));}}
    return response;
   }catch(e){if(isQuotaError(e))this.quotaUntil=Date.now()+900000;return error(e);}
  }

@@ -169,3 +169,86 @@ Public `GET /api/v1/cafes/:id/sensor-history` is available for active live-mode 
 ## Cloudflare production target
 
 The deployed and verified production endpoint is `wss://livespace.temuulenbayarjargal.workers.dev/ws/sensors`. Use device `LS-NOTE4-001`, location `I`, kind `sensor`, test mode off, and its separate one-time bearer token. The heartbeat adaptation above is approved; deployment/account verification status is tracked in [Phase E progress](PHASE_E_PROGRESS.md). See [deployment and secure token retrieval](CLOUDFLARE_DEPLOYMENT.md) before connecting the physical device. No schema version change, USB, ADB, tunnel or certificate bypass is required.
+
+## Optional device management v1 (Cloudflare)
+
+### Super Admin API
+
+`GET /api/v1/admin/devices/:id/control` and `POST /api/v1/admin/devices/:id/control` require the authoritative Super Admin session. POST requires an `Origin` exactly matching the request origin and an `application/json` body of at most 4 KiB. It accepts only these fields.
+
+| Field | Contract |
+| --- | --- |
+| `action` | `START`, `STOP`, `RESUME_SCHEDULE`, or `SET_SCHEDULE` |
+| `expectedGeneration` | 32-character lowercase hexadecimal generation from GET |
+| `expectedRevision` | Current nonnegative safe integer revision from GET |
+| `idempotencyKey` | 1–64 ASCII letters, digits, underscores, periods, colons, or hyphens. Scoped to the device and generation. Retry with the same validated input. |
+| `durationSeconds` | Optional for START and STOP. Integer from 1 through 86,400. Without it, the override expires at the next effective weekly schedule transition or after 24 hours, whichever comes first. |
+| `schedule` | Required for SET_SCHEDULE only. Object with `timeZone: "Asia/Ulaanbaatar"` and `windows`, an array of at most 14 windows. |
+
+Each window contains `days` (unique ISO weekdays 1–7), `start`, and `end` (24-hour `HH:mm` values). Windows include their start minute and exclude their end minute. An end earlier than the start wraps to the following day. Equal endpoints and overlaps are invalid. An empty schedule targets STANDBY all week. START and STOP set an ACTIVE or STANDBY override. STOP releases measurement resources on the client. RESUME_SCHEDULE clears the override. SET_SCHEDULE keeps any unexpired override. The control schedule is independent of café hours.
+
+```json
+{
+  "action": "STOP",
+  "expectedGeneration": "61f84f647b4840188fe3f2807b8f65b2",
+  "expectedRevision": 41,
+  "idempotencyKey": "operator-stop-20261203",
+  "durationSeconds": 3600
+}
+```
+
+A policy append returns HTTP 202. An identical retry returns HTTP 200 with `replayed: true` and the original command identity. Generation and revision conflicts, an unavailable enrollment, and reuse of a key with different input return 409. Read the current policy before creating a new request. Validation errors return 422, and the command limits return 429 with Retry-After. The Worker limits the Super Admin to 30 mutation attempts per minute per isolate. D1 admits at most ten successful revisions per rolling minute per enrollment.
+
+`desired` contains the current complete policy, with the same fields as the WebSocket snapshot apart from `type`, `controlVersion`, and `serverTime`. `targetMode` is the server's current evaluation. `connection` is `online`, `offline`, `unsupported` (connected legacy client), or `unknown` (gateway unavailable). `actual` is the latest mode report on the current authorized connection or null. `lastReport` is the most recent significant persisted mode report for the current enrollment or null. Mode reports include `generation`, `revision`, `commandId`, `status`, `actualMode`, `reason`, and the server's `receivedAt` timestamp. `command` is null at revision 0, or contains `generation`, `revision`, `commandId`, and `status`. For POST, this refers to the submitted command. GET refers to the latest one. `replayed` appears only on POST.
+
+| Command status | Meaning |
+| --- | --- |
+| `pending` | The policy is durable in D1. A socket send does not change this status. |
+| `stored` | The device confirmed durable local policy receipt. |
+| `applied` | The device reported reaching the effective target for the command. |
+| `blocked` | The device reported an eligible local reason that prevented execution. |
+| `superseded` | A newer revision or generation replaced this command. Returned when a retry resolves to an older revision. |
+| `expired` | A START or STOP override elapsed without an accepted applied or blocked report. The server preserves those outcomes if received before expiry. |
+
+### Sensor WebSocket
+
+Send `X-LiveSpace-Control-Version: 1` on the authenticated `/ws/sensors` upgrade. A missing header keeps telemetry-only behavior. Other versions are rejected with HTTP 400. Control requires an enabled, unrevoked real-device registration. A successful opted-in upgrade sends the regular v1 `sensor.ready`, followed by a complete control snapshot. Local Node supports telemetry v1 and has no control extension.
+
+```json
+{
+  "type": "sensor.control.desired",
+  "controlVersion": 1,
+  "deviceId": "LS-NOTE4-001",
+  "locationId": "I",
+  "generation": "61f84f647b4840188fe3f2807b8f65b2",
+  "revision": 42,
+  "commandId": "f11fb926-7710-43c2-a8ea-d3d5eb593b80",
+  "serverTime": "2026-12-03T02:00:00.000Z",
+  "schedule": {
+    "timeZone": "Asia/Ulaanbaatar",
+    "windows": [{"days": [1, 2, 3, 4, 5], "start": "08:00", "end": "18:00"}]
+  },
+  "override": {"mode": "STANDBY", "expiresAt": "2026-12-03T03:00:00.000Z"},
+  "commandExpiresAt": "2026-12-03T03:00:00.000Z"
+}
+```
+
+Revision 0 has a null command ID, empty schedule, and null override. The server assigns command IDs. `commandExpiresAt` applies only to START and STOP revisions. When `override.expiresAt` is reached, the device evaluates the saved schedule. A positive revision may supersede several previous snapshots at once. Generations are opaque equality tokens, so the client accepts a changed generation only from a fresh authenticated connection, after verifying `sensor.ready` and matching its device and café. Treat lower revisions within a generation as obsolete. Persist the accepted policy atomically before reporting `stored`. A local emergency Stop remains latched across restart and policy reconciliation until explicitly re-armed by the user.
+
+Reports are JSON objects no larger than 2 KiB. Use positive safe-integer `sequence` values that increase on each connection, starting at 1. Retry an identical most recent report using the same sequence. The socket supplies device identity and lease, so reports omit device, café, timestamps, and telemetry message IDs. `stored` omits mode and reason. `applied`, `blocked`, and `observed` require both. The mode is `ACTIVE` or `STANDBY`. Reasons are `manual_override`, `schedule`, `local_stop`, `permission_denied`, `foreground_required`, `capture_failed`, `clock_untrusted`, and `microphone_unavailable`. The last six are valid blocked reasons.
+
+```json
+{"type":"sensor.control.report","controlVersion":1,"generation":"61f84f647b4840188fe3f2807b8f65b2","revision":42,"commandId":"f11fb926-7710-43c2-a8ea-d3d5eb593b80","sequence":2,"status":"applied","actualMode":"STANDBY","reason":"manual_override"}
+```
+
+```json
+{"type":"sensor.control.receipt","controlVersion":1,"generation":"61f84f647b4840188fe3f2807b8f65b2","revision":42,"commandId":"f11fb926-7710-43c2-a8ea-d3d5eb593b80","sequence":2}
+```
+
+The control receipt acknowledges a report. Use `applied` only after the requested mode is reached and resources have started or stopped as applicable. Use `observed` for revision 0, after a command expires, and for later operating-state changes that do not confirm command execution. At a schedule boundary the server can reject an `applied` report whose mode no longer matches the effective target. Reevaluate the saved policy and report current mode. A `sensor.control.error` contains `controlVersion: 1` and `error: {code, message}`. Principal recoverable codes are `stale_control_report`, `expired_control_report`, `control_mode_mismatch`, `invalid_control_report`, and `storage_failed`. The server closes on unauthorized scope or lease and on repeated invalid messages. Reconnect and reconcile the latest snapshot when state cannot be repaired from the current one. Keep the v1 telemetry ACK handler separate. A control receipt never clears a telemetry outbox entry.
+
+### Phase 16.3.2 implementation and release gates
+
+D1 migration `0021_sensor_control.sql` adds the control generation to registered devices, initializes independent generations for existing enrollments, and adds the immutable revision audit. A change to a token, café assignment, enablement, revocation, kind, or test flag invalidates the previous generation. Desired policy is pushed after commit or reconciled at the next connection. No additional periodic policy lookup occurs. The existing device Durable Object persists one significant report record per device and holds live mode in its WebSocket attachment. A connection marked online reflects the gateway socket and lease. It does not establish that a sleeping phone can respond immediately. Keep the existing 15-second sample cadence and 30-second stale rule, and send no JSON heartbeat. A STANDBY client may drain preexisting outbox entries with their original payloads and IDs.
+
+Before release, pass the disposable Cloudflare integration suite and the D1 write-budget probe on a host with loopback access. Verify Android negotiation, offline schedule behavior, permissions, process recovery, and camera and microphone reacquisition on the fleet hardware. Confirm the shared D1/DO headroom before operating three sensors. Ten ACTIVE hours per device yields approximately 72,000 D1 telemetry row writes under the existing measured ingestion budget. Backlog draining can move writes into a later quota day.

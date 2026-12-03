@@ -1,3 +1,4 @@
+import { verifySensorControl } from './support/sensor-control.mjs';
 import { verifyTenantPermissions } from './support/tenant-permissions.mjs';
 // Local workerd + D1 + SQLite Durable Objects. No remote resources or credentials.
 import { once } from 'node:events';
@@ -26,7 +27,7 @@ async function api(path,method='GET',value,authenticated=true) {
  const res=await fetch(origin+'/api/v1'+path,{method,headers:{...(value?{'Content-Type':'application/json'}:{}),...(authenticated&&cookie?{cookie}:{}),Origin:origin},...(value?{body:JSON.stringify(value)}:{})});
  const data=await res.json();return {res,data};
 }
-function socket(t){const ws=new WebSocket(origin.replace('http:','ws:')+'/ws/sensors',{headers:{Authorization:'Bearer '+t}});const queue=[],waiters=[];ws.on('message',x=>{const value=JSON.parse(x);if(waiters.length)waiters.shift()(value);else queue.push(value);});ws.on('unexpected-response',(_,res)=>console.error('WebSocket upgrade failed',res.statusCode));ws.on('error',e=>console.error('WebSocket error',e.message));return {ws,next:()=>queue.length?Promise.resolve(queue.shift()):Promise.race([new Promise(r=>waiters.push(r)),new Promise((_,r)=>setTimeout(()=>r(Error('WS timeout')),5000))])};}
+function socket(t,headers={}){const ws=new WebSocket(origin.replace('http:','ws:')+'/ws/sensors',{headers:{Authorization:'Bearer '+t,...headers}});const queue=[],waiters=[];ws.on('message',x=>{const value=JSON.parse(x);if(waiters.length)waiters.shift()(value);else queue.push(value);});ws.on('unexpected-response',(_,res)=>console.error('WebSocket upgrade failed',res.statusCode));ws.on('error',e=>console.error('WebSocket error',e.message));return {ws,next:()=>queue.length?Promise.resolve(queue.shift()):Promise.race([new Promise(r=>waiters.push(r)),new Promise((_,r)=>setTimeout(()=>r(Error('WS timeout')),5000))])};}
 try {
  cli('d1','migrations','apply','livespace','--local');console.log('PASS local additive D1 migrations');
  cli('d1','execute','livespace','--local','--file','cloudflare/seed.sql');
@@ -185,6 +186,14 @@ try {
   const events=(await api('/admin/audit')).data.events;
   assert.ok(events.some(e=>e.action==='super_admin.bind'));assert.ok(events.some(e=>e.action==='user.password_reset'));assert.ok(!JSON.stringify(events).includes('scrypt$'));
   cookie=regularCookie;
+ });
+ await check('remote sensor policy, leased execution, standby and legacy compatibility',async()=>{
+  const regularCookie=cookie;
+  assert.equal((await api('/admin/devices/CF-CONTROL/control')).res.status,403);
+  assert.equal((await api('/admin/devices/CF-CONTROL/control','POST',{})).res.status,403);
+  cookie=metricsCookie;
+  try{await verifySensorControl({api,cli,origin,rootCookie:metricsCookie,socket});}
+  finally{cookie=regularCookie;}
  });
  await check('registration, RBAC and favorites',async()=>{const x=await api('/auth/register','POST',{email:'user@test.mn',password:'test-password-123'});assert.equal(x.res.status,201);const adminCookie=cookie;cookie=x.res.headers.get('set-cookie').split(';')[0];assert.equal((await api('/admin/devices')).res.status,403);assert.deepEqual((await api('/me/favorites/A','PUT')).data.favorites,['A']);cookie=adminCookie;});
  await check('admin assigns and removes a cafe owner through the shared D1 policy',async()=>{
