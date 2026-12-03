@@ -61,3 +61,15 @@ test('a page without plan tabs draws the first plan of a multi-plan layout', () 
   assert.equal(first.look.name, 'A');
 });
 
+
+test('plans.js: a design file with several halls (Etugen: А заал, Б заал) gives tabs, each hall drawn from its own layout', () => {
+  const etugen = { id: 'E', name: 'Etugen Hub & Coffee' };
+  const plans = P.designPlans(etugen);
+  assert.deepEqual(plans.map(P.planLabel), ['1-р давхар · А заал', '1-р давхар · Б заал']);
+  assert.deepEqual(DESIGNS.etugen.layout, DESIGNS.etugen.plans[0].layout, 'without tabs the first hall is drawn');
+  assert.equal(resolveLayout(null, etugen).items.some(i => i.text === 'А заал'), true);
+  const labels = plans.map(p => P.planInterior(p).items.find(i => i.type === 'label' && /заал/.test(i.text))?.text);
+  assert.deepEqual(labels, ['А заал', 'Б заал']);
+  assert.equal(P.designPlans({ id: 'K', name: 'Sunny Day Coffee Shop' }), null, 'a one-layout design gets no tabs');
+  assert.equal(P.designPlans({ id: 'A', name: 'Номт' }), null);
+});

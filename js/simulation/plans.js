@@ -25,6 +25,14 @@ function plansOf(layout, cafe) {
   return [{ ...MAIN_PLAN, order: 0, layout: copy(design ? design.layout : layout ?? null) }];
 }
 
+// Halls kept in a café's design file (designs/etugen.js: А заал, Б заал), shown as tabs on the
+// public café page and the owner dashboard. Null when the design has fewer than two plans.
+function designPlans(cafe) {
+  const design = designFor(cafe);
+  if (!Array.isArray(design?.plans) || design.plans.length < 2) return null;
+  return renumber(design.plans.map((p, i) => ({ id: p.id, name: p.name, floor: p.floor, order: Number.isInteger(p.order) ? p.order : i, layout: copy(p.layout) })));
+}
+
 // «1-р давхар · Hall A». Floor 0 is the ground floor, −1 the basement.
 function floorLabel(floor) { return floor === 0 ? 'Газрын давхар' : floor < 0 ? 'Хонгил' : `${floor}-р давхар`; }
 function planLabel(plan) { return `${floorLabel(plan.floor)} · ${plan.name}`; }
@@ -91,4 +99,4 @@ function movePlan(plans, id, delta) {
   return list.map((plan, order) => ({ ...plan, order }));
 }
 
-export { MAIN_PLAN, plansOf, planLabel, floorLabel, toLayout, planInterior, withPlan, addPlan, removePlan, renamePlan, movePlan };
+export { MAIN_PLAN, plansOf, designPlans,planLabel, floorLabel, toLayout, planInterior, withPlan, addPlan, removePlan, renamePlan, movePlan };

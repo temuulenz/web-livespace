@@ -7,7 +7,7 @@
 // and creates one for the new tab (onSelect). Live data stays café-level: the café's observed
 // people are not split by guesswork. Inside a plan the illustration uses the café's count
 // shared by that plan's seat count (share), and the page says so («Нийт кафены хэмжилтээр»).
-import { plansOf, planLabel, planInterior } from '../../simulation/plans.js';
+import { plansOf, designPlans, planLabel, planInterior } from '../../simulation/plans.js';
 import { isMultiPlan } from '../../simulation/layout-sanitize.js';
 import { FloorPlan } from '../../simulation/floor-plan.js';
 import { sensorState } from '../../live/sensor-state.js';
@@ -32,9 +32,10 @@ function split(total, weights) {
 }
 
 export function planTabs(cafe, { onSelect = () => { } } = {}) {
-  if (!cafe || !isMultiPlan(cafe.visualization?.layout)) return null;
-  const plans = plansOf(cafe.visualization.layout, cafe);
-  if (plans.length < 2) return null;
+  if (!cafe) return null;
+  // A design file's own halls win, as its single layout does (layouts.js resolveLayout).
+  const plans = designPlans(cafe) || (isMultiPlan(cafe.visualization?.layout) ? plansOf(cafe.visualization.layout, cafe) : null);
+  if (!plans || plans.length < 2) return null;
   const key = `plan-tab:${cafe.id}`;
   let current = plans.find(p => p.id === store.get(key, null)) || plans[0], seats = null;
   const el = document.createElement('div');
