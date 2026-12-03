@@ -222,11 +222,11 @@ function openCompare() {
   const why = rec ? M.filter(([k, , , f]) => open.length > 1 && f(rec) === bests[k]).map(m => m[6]) : [];
   const cell = (c, [k, , , f, , html]) => c.open ? `<td class="${f(c) === bests[k] && open.length > 1 ? 'best' : ''}${rec && c.id === rec.id ? ' rec' : ''}"><div class="cv">${html(c)}</div></td>` : `<td class="muted${rec && c.id === rec.id ? ' rec' : ''}">—</td>`;
   openModal(`<div class="mdl-h"><div><span class="eyebrow">${I.cmp.replace('<svg', '<svg width="14" height="14"')} Харьцуулалт</span><h2>Аль нь яг одоо тохирох вэ?</h2></div><button class="pv-x" data-close aria-label="Хаах">${I.x}</button></div>
- ${rec ? `<a class="cmp-rec" href="#cafe-${rec.id}" data-close><span class="star">${I.star}</span><span><small>Санал болгож байна</small><b>${rec.name}</b><em>${why.length ? why.slice(0, 3).join(' · ') : mood(rec)}</em></span><span class="go">${I.arr}</span></a>` : ''}
- <div style="overflow-x:auto"><table class="cmp-t"><thead><tr><th></th>${cs.map(c => `<td class="${rec && c.id === rec.id ? 'rec' : ''}">${rec && c.id === rec.id ? `<span class="rec-tag">${I.star}Санал</span>` : ''}<b class="cn">${escapeHTML(c.name)}</b><span class="open-st${c.open ? '' : ' closed'}">${I.lamp}${c.open ? 'Нээлттэй' : 'Хаалттай'}</span></td>`).join('')}</tr></thead>
- <tbody>${M.map(m => `<tr><th><span class="mh">${m[1]}${m[2]}</span></th>${cs.map(c => cell(c, m)).join('')}</tr>`).join('')}
+ ${rec ? `<a class="cmp-rec" href="#cafe-${rec.id}" data-close><span class="star rec-ic">${I.check}</span><span><small>Санал болгож байна</small><b>${rec.name}</b><em>${why.length ? why.slice(0, 3).join(' · ') : mood(rec)}</em></span><span class="go">${I.arr}</span></a>` : ''}
+ <div style="overflow-x:auto"><table class="cmp-t"><thead><tr><th></th>${cs.map(c => `<td class="${rec && c.id === rec.id ? 'rec' : ''}">${rec && c.id === rec.id ? `<span class="rec-tag">Санал</span>` : ''}<b class="cn">${escapeHTML(c.name)}</b><span class="open-st${c.open ? '' : ' closed'}">${I.lamp}${c.open ? 'Нээлттэй' : 'Хаалттай'}</span></td>`).join('')}</tr></thead>
+ <tbody>${M.map(m => `<tr><th><span class="mh" tabindex="0" data-tip="${m[2]}">${m[1]}<span class="mh-t">${m[2]}</span></span></th>${cs.map(c => cell(c, m)).join('')}</tr>`).join('')}
  <tr><th></th>${cs.map(c => `<td class="${rec && c.id === rec.id ? 'rec' : ''}"><a class="go-arr" href="#cafe-${encodeURIComponent(c.id)}" data-close aria-label="${c.name} үзэх">${I.arr}</a></td>`).join('')}</tr></tbody></table></div>
- <p class="muted cmp-key"><span class="best-k">${I.star}</span> тухайн үзүүлэлтээр шилдэг · <span class="badge b-demo">ДЕМО</span></p>`, true)
+ <p class="muted cmp-key"><span class="badge b-demo">ДЕМО</span></p>`, true)
 }
 
 /* ================= modal / toast ================= */
@@ -264,13 +264,13 @@ function cafeCard(c, { top = '', meta = null, lamp = false, classic = false } = 
     : `<div class="unav"><b>${closedText(c)}</b></div>`;
   if (classic) return `<article class="ccard${c.open ? '' : ' is-closed'}" data-href="#cafe-${encodeURIComponent(c.id)}">
   <div class="cc-top">${cardPin(!c.open)}<div class="cc-t"><h3>${escapeHTML(c.name)}</h3><div class="meta num">${I.walk.replace('<svg', '<svg width="14" height="14"')}${c.walk != null ? `${c.walk} мин · ` : ''}${escapeHTML(c.hours || '')}</div></div><div class="cc-act">${favBtn(c.id)}${cmpBtn(c.id)}<a class="go-arr" href="#cafe-${encodeURIComponent(c.id)}" aria-label="${escapeHTML(c.name)} дэлгэрэнгүй">${I.arr}</a></div></div>
-  <div class="tags">${openLamp(c)}${tagPills(c)}</div>${drinkPrice(c.id) != null ? `<p class="cc-price">${I.cup} Ундааны дундаж үнэ <b class="num">${formatMNT(drinkPrice(c.id))}</b></p>` : ''}
+  <div class="tags">${openLamp(c)}${tagPills(c)}</div>${drinkPrice(c.id) != null ? `<p class="cc-price">${I.cup} Дундаж үнэ <b class="num">${formatMNT(drinkPrice(c.id))}</b></p>` : ''}
   <div class="tiles">${tiles}</div>${sensorPanelHTML(c, true)}
  </article>`;
   return `<article class="ccard${c.open ? '' : ' is-closed'}${top ? ' has-photo' : ''}" data-href="#cafe-${encodeURIComponent(c.id)}">${top}
   <div class="cc-top">${cardPin(!c.open)}<div class="cc-t"><h3>${escapeHTML(c.name)}</h3><div class="meta num">${I.walk.replace('<svg', '<svg width="14" height="14"')}${meta ?? walkMeta(c)}</div></div><div class="cc-act">${favBtn(c.id)}${cmpBtn(c.id)}<a class="go-arr" href="#cafe-${encodeURIComponent(c.id)}" aria-label="${escapeHTML(c.name)} дэлгэрэнгүй">${I.arr}</a></div></div>
   ${statusBlock(c)}
-  <div class="tags">${lamp ? openLamp(c) : ''}${tagPills(c)}</div>${drinkPrice(c.id) != null ? `<p class="cc-price">${I.cup} Ундааны дундаж үнэ <b class="num">${formatMNT(drinkPrice(c.id))}</b></p>` : ''}
+  <div class="tags">${lamp ? openLamp(c) : ''}${tagPills(c)}</div>${drinkPrice(c.id) != null ? `<p class="cc-price">${I.cup} Дундаж үнэ <b class="num">${formatMNT(drinkPrice(c.id))}</b></p>` : ''}
   <div class="tiles">${tiles}</div>${sensorPanelHTML(c, true)}
   ${moreLink(c)}
  </article>`}
@@ -441,6 +441,10 @@ function selectCafe(id, from, silent) {
 
 /* ---------- cafes page ---------- */
 const SORT_LABEL = { seats: 'сул суудлаар', name: 'нэрээр', 'price-asc': 'үнээр (хямдаас нь)', 'price-desc': 'үнээр (үнэтэйгээс нь)' };
+// The ↑↓ button reverses the chosen order. The usual order: names А→Я (then A→Z), most free seats first.
+const SORT_REVERSED = { seats: '', name: 'Я→А', 'price-asc': 'үнэтэйгээс нь', 'price-desc': 'хямдаас нь' };
+const nameOrder = new Intl.Collator('mn', { numeric: true, sensitivity: 'base' });
+const sortArrows = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path class="ar-up" d="M8 19V5M4 9l4-4 4 4"/><path class="ar-down" d="M16 5v14M12 15l4 4 4-4"/></svg>`;
 // Hanging lamps of the previous «Бүх кафе» banner.
 const lampSVG = (c, shape) => shape === 0 ? `<svg viewBox="0 0 110 60"><path d="M10 56C10 30 30 12 55 12s45 18 45 44z" fill="${c}"/><rect x="5" y="52" width="100" height="6" rx="3" fill="#7B542F"/><ellipse cx="55" cy="58" rx="9" ry="4" fill="#FFF4DC"/></svg>` : shape === 1 ? `<svg viewBox="0 0 110 60"><path d="M45 4h20l40 52H5z" fill="${c}"/><rect x="45" y="0" width="20" height="8" rx="2" fill="#7B542F"/><ellipse cx="55" cy="56" rx="9" ry="4" fill="#FFF4DC"/></svg>` : `<svg viewBox="0 0 110 60"><path d="M30 56c0-22 10-40 25-40s25 18 25 40z" fill="${c}"/><rect x="51" y="8" width="8" height="10" fill="#7B542F"/><rect x="24" y="52" width="62" height="6" rx="3" fill="#3E2A17"/><ellipse cx="55" cy="58" rx="8" ry="3.5" fill="#FFF4DC"/></svg>`;
 const lamp = (x, cord, c, shape, cls) => `<div class="lamp ${cls}" style="left:${x}" aria-hidden="true"><div class="cord" style="height:${cord}px"></div>${lampSVG(c, shape)}<div class="cone"></div></div>`;
@@ -451,23 +455,25 @@ function renderCafes() {
  <div class="wrap"><div class="mrow cf-mrow"><label class="srch">${I.search}<input id="q2" placeholder="Кафе хайх" aria-label="Кафе хайх" enterkeyhint="search"></label><button class="btn btn-o mf-open" id="mfo">${I.filter} Шүүлтүүр <span id="mfc"></span></button></div>
  <div class="cafes"><aside class="fpanel" id="fpanel"><h2>Шүүлтүүр <button data-reset>Цэвэрлэх</button></h2><label class="srch fdesk">${I.search}<input id="q" placeholder="Кафе хайх" aria-label="Кафе хайх"></label>${filtersHTML(true, true)}</aside>
  <div class="cf-results"><div class="cf-bar"><div class="ex-active" id="exActive"></div>
- <label class="cf-sort">Эрэмбэ <select id="cfSort"><option value="seats">Сул суудлаар</option><option value="name">Нэрээр</option><option value="price-asc">Үнээр: хямдаас нь</option><option value="price-desc">Үнээр: үнэтэйгээс нь</option></select></label></div>
+ <div class="cf-sort"><select id="cfSort" aria-label="Эрэмбэлэх"><option value="seats">Сул суудлаар</option><option value="name">Нэрээр</option><option value="price-asc">Үнээр: хямдаас нь</option><option value="price-desc">Үнээр: үнэтэйгээс нь</option></select><button type="button" class="cf-dir" id="cfDir" aria-pressed="false" aria-label="Эрэмбийн дарааллыг эсрэгээр нь" title="Эрэмбийн дарааллыг эсрэгээр нь">${sortArrows}</button></div></div>
  <div class="cgrid2" id="cgrid"></div>
  <nav class="cf-pages" aria-label="Кафены жагсаалтын хуудас" hidden><button class="btn btn-o" type="button" data-cf-page="-1">Өмнөх</button><span></span><button class="btn btn-o" type="button" data-cf-page="1">Дараах</button></nav>
  </div></div></div>${footer()}</div>`;
-  let pageIndex = 0;
+  let pageIndex = 0, reversed = false;
   function updateCafes() {
-    const sort = $('#cfSort').value;
+    const sort = $('#cfSort').value, dir = reversed ? -1 : 1;
+    const byName = (a, b) => nameOrder.compare(a.name, b.name);
     // Price: average drink price from each café's published menu; cafés without one go last.
-    const byPrice = dir => (a, b) => { const pa = drinkPrice(a.id), pb = drinkPrice(b.id); return (pa == null) - (pb == null) || (pa - pb) * dir || a.name.localeCompare(b.name, 'mn'); };
-    const results = CAFES.filter(matches).sort(sort === 'name' ? (a, b) => a.name.localeCompare(b.name, 'mn') :
-      sort === 'price-asc' ? byPrice(1) : sort === 'price-desc' ? byPrice(-1) :
-      (a, b) => (b.open - a.open) || ((freePct(b) ?? -1) - (freePct(a) ?? -1)));
+    const byPrice = d => (a, b) => { const pa = drinkPrice(a.id), pb = drinkPrice(b.id); return (pa == null) - (pb == null) || (pa - pb) * d * dir || byName(a, b); };
+    // Free seats: open cafés from the most free seats to full; closed or unmeasured cafés go last either way.
+    const bySeats = (a, b) => (b.open - a.open) || ((freePct(a) == null) - (freePct(b) == null)) || ((freePct(b) ?? 0) - (freePct(a) ?? 0)) * dir || byName(a, b);
+    const results = CAFES.filter(matches).sort(sort === 'name' ? (a, b) => byName(a, b) * dir :
+      sort === 'price-asc' ? byPrice(1) : sort === 'price-desc' ? byPrice(-1) : bySeats);
     const pageSize = 12, pages = Math.max(1, Math.ceil(results.length / pageSize));
     pageIndex = clamp(pageIndex, 0, pages - 1);
     const items = results.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize);
     $('#cgrid').innerHTML = items.length ? items.map(c => cafeCard(c, { classic: true })).join('') : emptyHTML(' style="grid-column:1/-1"');
-    $('#cfCount').textContent = `${results.length} кафе олдлоо · ${SORT_LABEL[sort]} эрэмбэлсэн`;
+    $('#cfCount').textContent = `${results.length} кафе олдлоо · ${reversed ? SORT_LABEL[sort].replace(/ \(.*\)$/, '') + (SORT_REVERSED[sort] ? ` (${SORT_REVERSED[sort]})` : '') : SORT_LABEL[sort]} эрэмбэлсэн`;
     $('#exActive').innerHTML = activeHTML(results.length);
     $('#mfc').textContent = activeCount() ? '· ' + activeCount() : '';
     $('.cf-pages').hidden = pages <= 1;
@@ -476,7 +482,8 @@ function renderCafes() {
     $('[data-cf-page="1"]').disabled = pageIndex === pages - 1;
   }
   const resetPage = () => { pageIndex = 0; updateCafes() };
-  $('#cfSort').onchange = resetPage;
+  $('#cfSort').onchange = () => { reversed = false; $('#cfDir').setAttribute('aria-pressed', 'false'); resetPage() };
+  $('#cfDir').onclick = () => { reversed = !reversed; $('#cfDir').setAttribute('aria-pressed', String(reversed)); resetPage() };
   // Drink prices load in the background; the list re-sorts and the cards show them when they arrive.
   const grid = $('#cgrid');
   loadMenuSummaries(CAFES).then(() => { if (grid.isConnected) updateCafes(); });

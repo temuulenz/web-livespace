@@ -189,7 +189,7 @@ try {
     const saved = await evaluate(`fetch('/api/v1/admin/cafes/${cafeId}').then(r => r.json()).then(d => d.cafe.visualization.layout)`);
     assert.equal(saved.preset, 'artistic');
     assert.deepEqual(saved.overrides.chairs, [{ x: 335, y: 290, dir: 'N' }]);
-    await evaluate(`(() => { const f = document.querySelector('[data-form="saveInfo"]'); f.map_x.value = 690; f.map_y.value = 360; f.requestSubmit(); })()`);
+    await evaluate(`(() => { const f = document.querySelector('[data-form="saveInfo"]'); f.lat.value = '47.9135'; f.lng.value = '106.9295'; f.requestSubmit(); })()`);
     await delay(300);
     await evaluate(`(() => { const f = document.querySelector('.adm-wide [data-form="saveDevice"]'); f.id.value = 'sensor_001'; f.label.value = 'Танхимын камер'; f.requestSubmit(); })()`);
     await waitFor(`!!document.querySelector('.adm-token pre')`);
@@ -210,7 +210,7 @@ try {
     await go('#explore');
     await waitFor(`document.querySelectorAll('#exMap .mk').length === 13`, 200);
     await go(`#cafe-${cafeId}`);
-    await waitFor(`!!document.querySelector('#app .card') && document.querySelector('#app').innerText.includes('Мэдээлэл хүлээгдэж байна')`);
+    await waitFor(`!!document.querySelector('#app .card') && document.querySelector('#app').innerText.includes('Нээлттэй · 23:59 хүртэл') && document.querySelector('#app').innerText.includes('Мэдээлэлгүй · Хэмжилт хараахан ирээгүй')`);
     // First measurement: the café opens with real values. The page shows the
     // waiting state, so reload into the live layout once data exists.
     const post = body => fetch(origin + '/api/v1/ingest/measurements', { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });

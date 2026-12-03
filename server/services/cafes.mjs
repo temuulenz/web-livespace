@@ -1,5 +1,6 @@
 // Café records for the public site, built from static info + the latest measurements.
 import { json } from '../lib/db.mjs';
+import { publicGps } from '../../shared/cafe-location.mjs';
 import { sensorSnapshot } from './sensor-state.mjs';
 import { noiseLevel, wifiLevel, occupancyPercent, openState, ulaanbaatarMinutes, walkFrom } from '../../js/live/levels.js';
 
@@ -53,13 +54,13 @@ export function createCafeService(db, config) {
       visualization: { status: visualization.status || 'not_started', layout: visualization.status === 'ready' ? visualization.layout || null : null }
     };
     const live = liveSummary(row);
-    if (row.data_mode === 'demo' && demo) return { ...base, ...demo, live };
+    if (row.data_mode === 'demo' && demo) return { ...base, ...demo, ...publicGps(row), live };
 
     const { open, opens } = openState(row.hours, minutes);
     const { dist, walk } = walkFrom(row.map_x ?? 500, row.map_y ?? 340);
     const has = live.mode === 'live' || live.mode === 'test';
     return {
-      ...base, dist, walk, open: open && has, opens: has ? opens : null, note: row.description.slice(0, 120),
+      ...base, ...publicGps(row), dist, walk, open, opens, note: row.description.slice(0, 120),
       // No measurement yet: say so instead of showing invented numbers.
       status_text: has ? null : 'Бодит хэмжилт хараахан ирээгүй',
       occ: has && live.free_pct != null ? 100 - live.free_pct : null,

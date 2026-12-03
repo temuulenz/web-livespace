@@ -75,7 +75,8 @@ try {
     // Under the search: only the four purposes.
     assert.deepEqual(await evaluate(`[...document.querySelectorAll('.dis-chips button')].map(b => b.textContent.trim())`), ['Сурах', 'Ажиллах', 'Найзуудтай', 'Тухтай']);
     assert.equal(await evaluate(`(() => { const buttons = [...document.querySelectorAll('.dis-chips button')]; return buttons.every(b => b.offsetWidth > 0) && new Set(buttons.map(b => b.offsetTop)).size === 1; })()`), true, 'one line');
-    assert.equal(await evaluate(`document.querySelectorAll('.dis-near [data-near-purpose], .dis-near [data-near-show]').length`), 0, 'the nearby section has no buttons of its own');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-near [data-near-purpose]').length`), 0, 'the nearby section has no purpose buttons of its own');
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.dis-near [data-near-show]')].map(b => b.textContent.trim())`), ['Сул суудал', 'Wi-Fi', 'Чимээ'], 'only the three map comparisons');
     assert.ok(await evaluate(`document.querySelectorAll('.dis-card').length > 0 && document.querySelectorAll('.dis-card').length <= 4`));
     assert.equal(await evaluate(`document.querySelector('.dis-map').hash`), '#explore');
     assert.match(await evaluate(`document.querySelector('.dis-art img').currentSrc`), /cafe-dessert\.webp$/);
@@ -124,6 +125,74 @@ try {
     await click('[data-dis-purpose="Сурах"]'); await click('[data-dis-purpose="Найзуудтай"]');
     assert.equal(await evaluate(`document.querySelectorAll('.dis-chips [aria-pressed="true"]').length`), 0);
     assert.ok((await shown()).some(tags => !tags.includes('Сурах')), 'all cafés again');
+  });
+  await check('nearby: Сул суудал, Wi-Fi and Чимээ make the map pins show only that value (Wi-Fi as % of the best, Чимээ as a 1–5 line speaker), and toggle off again', async () => {
+    await navigate('#home');
+    await evaluate(`document.querySelector('.dis-near').scrollIntoView()`);
+    await waitFor(`document.querySelectorAll('.dis-near-map .mk:not(.dim)').length > 0`);
+    const visible = selector => evaluate(`[...document.querySelectorAll('.dis-near-map .mk:not(.dim) .mk-pill ${selector}')].some(el => getComputedStyle(el).display !== 'none')`);
+    await click('[data-near-show="seats"]');
+    assert.equal(await evaluate(`document.querySelector('.dis-near-map').dataset.show`), 'seats');
+    assert.equal(await evaluate(`document.querySelector('[data-near-show="seats"]').getAttribute('aria-pressed')`), 'true');
+    assert.equal(await visible('.mk-v-seats'), true, 'seat percentage shown');
+    assert.equal(await visible('.sg'), false, 'sound hidden');
+    assert.equal(await visible('.mk-v-wifi'), false, 'Wi-Fi hidden');
+    await click('[data-near-show="wifi"]');
+    assert.equal(await evaluate(`document.querySelector('.dis-near-map').dataset.show`), 'wifi');
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-near [data-near-show][aria-pressed="true"]').length`), 1, 'one comparison at a time');
+    assert.equal(await visible('.mk-v-wifi'), true);
+    assert.equal(await visible('.seats'), false);
+    // Wi-Fi as numbers: the best of the nearby cafés is 100% and is highlighted.
+    const rows = await evaluate(`[...document.querySelectorAll('.dis-near-map .mk:not(.dim)')].map(m => [m.dataset.mk, m.querySelector('.mk-v-wifi').textContent, m.classList.contains('near-best')])`);
+    assert.ok(rows.every(([, text]) => /^(\d{1,3}%|—)$/.test(text)), JSON.stringify(rows));
+    assert.ok(rows.some(([, text]) => text === '100%'), 'someone has the best Wi-Fi');
+    assert.ok(rows.every(([, text, best]) => best === (text === '100%')), 'only the best is highlighted');
+    assert.match(await evaluate(`document.querySelector('.dis-near-hint').textContent`), /100%/);
+    // Чимээ: only a speaker icon with one to five lines on each pin (the website's levels), and the legend under the buttons.
+    await click('[data-near-show="sound"]');
+    const pins = await evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); return [...document.querySelectorAll('.dis-near-map .mk:not(.dim)')].map(m => ({ sound: byId(m.dataset.mk).sound, open: byId(m.dataset.mk).open, lines: m.querySelectorAll('.mk-v-sound .snd-arc.on').length, text: m.querySelector('.mk-v-sound').textContent.trim(), shown: [...m.querySelectorAll('.mk-pill > *')].filter(el => getComputedStyle(el).display !== 'none').map(el => el.className.baseVal ?? el.className) })); })()`);
+    for (const pin of pins) {
+      const expected = !pin.open || !pin.sound ? 0 : pin.sound;
+      assert.equal(pin.lines, expected, JSON.stringify(pin));
+      const range = ['', '<45 dB', '45–55 dB', '55–65 dB', '65–75 dB', '75+ dB'][expected];
+      assert.equal(pin.text, range, 'the icon and the dB of its level beside it (example cafés have no measurement)');
+      assert.deepEqual(pin.shown, ['mk-v mk-v-sound'], 'nothing else on the pin');
+    }
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-near-map .near-best').length`), 0, 'no highlight for sound');
+    assert.deepEqual(await evaluate(`[...document.querySelectorAll('.dis-near-hint .snd-key')].map(k => [k.querySelector('b').textContent, k.querySelector('small').textContent, k.querySelectorAll('.snd-arc.on').length])`),
+      [['Нам гүм', '45 dB хүртэл', 1], ['Намуухан', '45–55 dB', 2], ['Яриатай', '55–65 dB', 3], ['Шуугиантай', '65–75 dB', 4], ['Чанга', '75 dB-ээс дээш', 5]]);
+    await click('[data-near-show="wifi"]');
+    await click('[data-near-show="wifi"]');
+    assert.equal(await evaluate(`document.querySelector('.dis-near-map').dataset.show`), '');
+    assert.equal(await visible('.sg'), true, 'all values again');
+    assert.equal(await evaluate(`document.querySelector('.dis-near-hint').hidden`), true);
+    assert.equal(await evaluate(`document.querySelectorAll('.dis-near-map .near-best').length`), 0);
+  });
+  await check('location banner asks when the home page opens; «Одоо биш» keeps the square, «Байршлаа ашиглах» uses the visitor', async () => {
+    await send('Browser.resetPermissions');
+    await navigate('#home');
+    await waitFor(`!!document.querySelector('body > .loc-ask')`);
+    assert.match(await evaluate(`document.querySelector('.loc-ask').innerText`), /Байршил ашиглах/);
+    await click('[data-loc-skip]');
+    assert.equal(await evaluate(`!!document.querySelector('.loc-ask')`), false, 'banner closed');
+    assert.match(await evaluate(`document.querySelector('.dis-near-status').textContent`), /Сүхбаатарын талбайд/);
+    assert.equal(await evaluate(`document.querySelector('[data-near-locate]').hidden`), false, 'the visitor can still choose location later');
+    await evaluate(`location.hash = '#cafes'`); await waitFor(`!document.querySelector('.dis-near')`);
+    await evaluate(`location.hash = '#home'`);
+    await waitFor(`!!document.querySelector('.dis-near')`); await delay(200);
+    assert.equal(await evaluate(`!!document.querySelector('.loc-ask')`), false, 'not asked twice in one visit');
+    await send('Browser.grantPermissions', { origin, permissions: ['geolocation'] });
+    await send('Emulation.setGeolocationOverride', { latitude: 47.9213, longitude: 106.9055, accuracy: 20 });
+    await click('[data-near-locate]');
+    await waitFor(`/^Танд хамгийн ойр/.test(document.querySelector('.dis-near-status [role="status"]').textContent)`);
+    assert.equal(await evaluate(`document.querySelector('[data-near-locate]').hidden`), true);
+    await navigate('#home');
+    await waitFor(`/^Танд хамгийн ойр/.test(document.querySelector('.dis-near-status [role="status"]').textContent)`);
+    assert.equal(await evaluate(`!!document.querySelector('.loc-ask')`), false, 'allowed before: no banner');
+    await navigate('#about');
+    assert.equal(await evaluate(`!!document.querySelector('.loc-ask')`), false, 'the banner belongs to the home page only');
+    await send('Browser.resetPermissions');
+    await send('Emulation.clearGeolocationOverride');
   });
   await check('card-stack showcase: front + two back cards, thumbnails select entries, unknown live chips stay hidden, live values update in place', async () => {
     await navigate('#home');
@@ -350,6 +419,66 @@ try {
     await click('[data-cmp="A"]'); await click('[data-cmp="K"]'); await click('#cmpGo');
     assert.equal(await evaluate(`!!document.querySelector('[role="dialog"] .cmp-t')`), true);
     await click('[data-close]');
+  });
+  await check('cafés page: no «Эрэмбэ» label; ↑↓ reverses the order; names А→Я; free seats from empty to full', async () => {
+    await navigate('#cafes');
+    assert.doesNotMatch(await evaluate(`document.querySelector('.cf-sort').textContent`), /Эрэмбэ/);
+    assert.equal(await evaluate(`document.querySelector('#cfSort').getAttribute('aria-label')`), 'Эрэмбэлэх');
+    const names = () => evaluate(`[...document.querySelectorAll('#cgrid .ccard h3')].map(h => h.textContent.trim())`);
+    const order = new Intl.Collator('mn', { numeric: true, sensitivity: 'base' });
+    const sorted = list => [...list].sort(order.compare);
+    await evaluate(`(() => { const s = document.querySelector('#cfSort'); s.value = 'name'; s.dispatchEvent(new Event('change')); })()`);
+    const az = await names();
+    assert.deepEqual(az, sorted(az), 'А→Я');
+    await click('#cfDir');
+    assert.equal(await evaluate(`document.querySelector('#cfDir').getAttribute('aria-pressed')`), 'true');
+    const za = await names();
+    assert.deepEqual(za, sorted(za).reverse(), 'Я→А');
+    assert.match(await evaluate(`document.querySelector('#cfCount').textContent`), /Я→А/);
+    // Free seats: open cafés from most free to full; the arrows turn it round; closed cafés stay last.
+    await evaluate(`(() => { const s = document.querySelector('#cfSort'); s.value = 'seats'; s.dispatchEvent(new Event('change')); })()`);
+    assert.equal(await evaluate(`document.querySelector('#cfDir').getAttribute('aria-pressed')`), 'false', 'a new sort starts in its usual order');
+    const seats = () => evaluate(`(async () => { const { byId } = await import('/js/cafes.js'); return [...document.querySelectorAll('#cgrid .ccard')].map(card => { const c = byId(decodeURIComponent(card.dataset.href?.slice(6) || card.querySelector('a[href^="#cafe-"]').hash.slice(6))); return c.open ? 100 - c.occ : null; }); })()`);
+    const free = await seats(), openFree = free.filter(v => v != null);
+    assert.deepEqual(openFree, [...openFree].sort((a, b) => b - a), 'empty → full: ' + free);
+    assert.ok(free.indexOf(null) === -1 || free.slice(free.indexOf(null)).every(v => v == null), 'closed cafés last');
+    await click('#cfDir');
+    const full = (await seats()).filter(v => v != null);
+    assert.deepEqual(full, [...full].sort((a, b) => a - b), 'full → empty');
+    assert.match(await evaluate(`document.querySelector('#cfCount').textContent`), /· сул суудлаар эрэмбэлсэн$/, 'no «(дүүргээс нь)»');
+  });
+  await check('comparison: no stars; the recommended café\'s whole column is brighter yellow; phones show icons with words on hover (not on click)', async () => {
+    await navigate('#cafes');
+    await click('[data-cmp="A"]'); await click('[data-cmp="F"]'); await click('#cmpGo');
+    await waitFor(`!!document.querySelector('[role="dialog"] .cmp-t')`);
+    assert.equal(await evaluate(`(async () => { const { I } = await import('/js/icons.js'); const star = I.star.match(/ d="([^"]+)"/)[1]; return [...document.querySelectorAll('[role="dialog"] svg path')].filter(p => p.getAttribute('d') === star).length; })()`), 0, 'no star icons');
+    assert.equal(await evaluate(`[...document.querySelectorAll('.cmp-t td.best .cv > b')].every(b => getComputedStyle(b, '::after').content === 'none')`), true, 'no ★ after the best values');
+    // The whole column of the recommended café, every row, in the same brighter yellow; no box on single values.
+    const column = await evaluate(`[...document.querySelectorAll('.cmp-t .rec')].map(td => getComputedStyle(td).backgroundColor)`);
+    assert.ok(column.length >= 5 && column.every(colour => colour === 'rgb(255, 235, 184)'), JSON.stringify(column));
+    assert.equal(await evaluate(`getComputedStyle(document.querySelector('.cmp-rec')).backgroundColor`), 'rgb(255, 235, 184)', 'the banner matches the column');
+    assert.equal(await evaluate(`[...document.querySelectorAll('.cmp-t .cv')].every(cv => getComputedStyle(cv).backgroundColor === 'rgba(0, 0, 0, 0)')`), true, 'no highlight on single values');
+    await click('[data-close]');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await navigate('#cafes');
+    await evaluate(`[...document.querySelectorAll('.cmp-tray [data-cmp]')].forEach(b => b.click())`);
+    await click('[data-cmp="A"]'); await click('[data-cmp="F"]'); await click('#cmpGo');
+    await waitFor(`!!document.querySelector('[role="dialog"] .cmp-t')`);
+    const label = `document.querySelector('.cmp-t tbody .mh')`, tip = () => evaluate(`getComputedStyle(${label}, '::after').opacity`);
+    assert.equal(await evaluate(`${label}.querySelector('.mh-t').getBoundingClientRect().width <= 1`), true, 'only the icon on phones');
+    assert.equal(await tip(), '0');
+    await delay(700);                                     // the sheet has finished opening
+    const box = await evaluate(`(() => { const r = ${label}.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x, y: box.y }); await delay(250);
+    assert.equal(await tip(), '1', 'the words appear on hover');
+    assert.equal(await evaluate(`getComputedStyle(${label}, '::after').content`), '"Сул суудал"');
+    // A click does not keep it open: once the pointer leaves, the words go away again.
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: box.x, y: box.y, button: 'left', clickCount: 1 });
+    await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: box.x + 200, y: box.y + 300 }); await delay(250);
+    assert.equal(await tip(), '0', 'not opened by a click');
+    await click('[data-close]');
+    await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   });
   await check('simulation controls, forecast, table and seat selection', async () => {
     await navigate('#cafe-A');

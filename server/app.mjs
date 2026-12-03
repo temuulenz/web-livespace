@@ -5,9 +5,9 @@ import * as reviewRoutes from './routes/reviews.mjs';
 import * as inventoryRoutes from './routes/inventory.mjs';
 // Assembles the LiveSpace backend: API routes + the static website, one process.
 import { createServer } from 'node:http';
-import { createRouter, createStaticHandler, parseCookies, sendError, sendJson, SECURITY_HEADERS, HttpError } from './lib/http.mjs';
+import { createRouter, createStaticHandler, parseCookies, badRequest, sendError, sendJson, SECURITY_HEADERS, HttpError } from './lib/http.mjs';
 import { openDatabase } from './lib/db.mjs';
-import { createSessions, createRateLimiter, SESSION_COOKIE, sameOrigin } from './lib/auth.mjs';
+import { createSessions, createRateLimiter, SESSION_COOKIE, clientAddress, sameOrigin } from './lib/auth.mjs';
 import { createRealtimeHub } from './lib/realtime.mjs';
 import { createCafeService } from './services/cafes.mjs';
 import { createUploads } from './services/uploads.mjs';
@@ -46,16 +46,16 @@ export async function createApp(config) {
   const serveStatic = createStaticHandler(config.staticDir);
 
   async function handle(req, res) {
-    const url = new URL(req.url, 'http://localhost');
-    const ctx = { req, res, url, path: url.pathname, method: req.method, query: Object.fromEntries(url.searchParams), params: {}, cookies: parseCookies(req.headers.cookie) };
-    ctx.requestId=randomUUID();
-    ctx.scheme=(req.socket.encrypted || config.production || (config.trustProxy && req.headers['x-forwarded-proto']==='https'))?'https':'http';
-    res.setHeader('X-Request-ID',ctx.requestId);
-    // Behind a trusted proxy use the right-most X-Forwarded-For entry (the address the proxy itself saw);
-    // left-most entries are client-controlled when proxies append rather than replace.
-    ctx.ip = (config.trustProxy && req.headers['x-forwarded-for']?.split(',').at(-1).trim()) || req.socket.remoteAddress || '';
-    for (const [key, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(key, value);
+    const requestId = randomUUID();
     try {
+      res.setHeader('X-Request-ID', requestId);
+      for (const [key, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(key, value);
+      const url = URL.parse(req.url, 'http://localhost');
+      if (!url) throw badRequest('Invalid request URL');
+      const ctx = { req, res, url, path: url.pathname, method: req.method, query: Object.fromEntries(url.searchParams), params: {}, cookies: parseCookies(req.headers.cookie), requestId };
+      ctx.scheme = (req.socket.encrypted || config.production || (config.trustProxy && req.headers['x-forwarded-proto'] === 'https')) ? 'https' : 'http';
+      // Use the address the trusted proxy itself saw when it appends to the chain.
+      ctx.ip = clientAddress(req, config.trustProxy);
       if (ctx.path.startsWith('/api/')) {
         ctx.user = deps.sessions.user(ctx.cookies[SESSION_COOKIE]);
         if (ctx.method !== 'GET' && ctx.method !== 'HEAD' && !ctx.path.startsWith('/api/v1/ingest/')) sameOrigin(ctx);
@@ -65,8 +65,8 @@ export async function createApp(config) {
       if (await serveStatic(ctx)) return;
       sendJson(res, 404, { error: { code: 'not_found', message: 'Not found' } });
     } catch (error) {
-      if (!(error instanceof HttpError)) console.error(JSON.stringify({timestamp:new Date().toISOString(),level:'error',service:'node-http',request_id:ctx.requestId,category:'internal'}));
-      sendError(res, error);
+      if (!(error instanceof HttpError)) console.error(JSON.stringify({timestamp:new Date().toISOString(),level:'error',service:'node-http',request_id:requestId,category:'internal'}));
+      if (!res.destroyed && !res.writableEnded) sendError(res, error);
     }
   }
 

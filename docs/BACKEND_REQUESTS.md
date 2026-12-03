@@ -4,6 +4,42 @@
 мэдээллийн сан, API-д ямар ч өөрчлөлт ороогүй. Доорх зүйлсийг backend талаас хийвэл маягт
 богиносож, эзэмшигчийн самбар илүү хялбар болно. Эхний 4 нь хамгийн чухал.
 
+## Phase 13.5 — төлөв
+
+| # | Backend төлөв |
+|---|---|
+| 1–2 | Хийгдсэн. `email`, `description` сонголттой. Өгсөн и-мэйл шалгагдана. |
+| 3 | Хийгдсэн. Өргөдөлд 0–4 зураг. Эзэмшигч дараа нь нэг нэгээр нэмнэ. Нийт 4-өөс хэтрэхгүй. Зургийн URL ба хувийн хандалт хэвээр. |
+| 4 | Хийгдсэн. `category` байхгүй буюу хоосон бол «Кафе». |
+| 5 | Хийгдсэн. Эзэмшигч `address`, `district`-г засна. GPS хэвээр. |
+| 6 | Байгаа. Төхөөрөмжийн `label`-г админ бүртгэх, засах үед хадгалдаг. Эзэмшигчийн API-аар харагдана. |
+| 7 | Хийгдсэн. `GET /api/v1/owner/cafes/:id/report` нь `today\|yesterday\|week` хүрээний цагийн дундаж, хамгийн ачаалалтай цаг, өгөгдөлгүй төлөв буцаана. |
+| 8 | Хүлээгдэж байна. `devices.id` ба v2 `plans[].id`-г ашиглана. Доорх оноолт, түүхийн дүрмийг зөвшөөрч, админ оноолт ба газрын зураглалын UI-г шийдэх шаардлагатай. Одоогийн Android v1 гэрээ болон кафены түвшний хэмжилт хэвээр. |
+| 9–10 | Хийгдсэн. Буруу `layout` бүх төлөвт 400. Өмнөх зураглал, төлөв, тэмдэглэл хадгалагдана. Layout 256 KiB, хүсэлт 272 KiB. |
+| 11 | Үйлдвэрлэлийн зөвшөөрөл хүлээгдэж байна. Node файл, Worker KV, суурь загвар ба KV-гүй үеийн 503 хэвээр. [Тохируулах заавар](CLOUDFLARE_DEPLOYMENT.md#phase-135-trial-configuration-and-templates). |
+| 12 | Хийгдсэн. Түүхэн recovery config-уудыг идэвхгүй болгосон. [R2 ба KV-г хадгалсан сэргээх заавар](R2_MEDIA_RUNBOOK.md#rollback). |
+
+Frontend зөвшөөрөл хүлээгдэж буй ажлууд: хамтрах маягтын `required` ба `MIN_PHOTOS`, дараа нь зураг нэмэх болон хаяг/дүүрэг засах UI, тайланг шинэ endpoint-д холбох, trial бүртгэл хаалттай үед бүртгэлийн товч/тайлбар, GPS байхгүй кафены SVG байрлалыг ойролцоо гэж тэмдэглэх, байрлалгүй кафены чиглэл холбоосыг нуух. Газрын зургийн нээлттэй/хаалттай төлөвийг `open`-оор, мэдрэгчийн бэлэн байдлыг `live`-аар харуулна. Байршлын шинэчлэл одоогийн SSE, WebSocket, polling мэдээлэлд багтана. Үйлдвэрлэлийн GPS, медиа, өгөгдөлд өөрчлөлт хийгээгүй.
+
+### Final review and release gates
+
+The complete checked-in browser E2E suite passed all 19 checks after the approved waiting-state assertion update. The assertion checks that the scheduled-open café displays both its opening status and the absence of sensor readings. The following checks still submit measurements and verify live updates and the owner dashboard. The local review verdict is PASS. Requirement 8, frontend integration, production TEMPLATES provisioning and rollout remain pending their respective approvals.
+
+The review fixed four backend defects. Owner signup and claim now commit together. Hourly reports select a device with an eligible people observation, including historical café assignments. An omitted floor plan or notes preserve the most recent save, and a conflicting Worker write fails without changing it. An oversized Node application-photo request now receives 413. The exact Ulaanbaatar midnight boundary was also verified.
+
+Phase 13.5 initially passed 253 Node and 33 Cloudflare checks. The final review passed all 18 affected Node tests, all 4 follow-up checks after the upload fix, and all 34 Cloudflare checks. Fresh D1 initialization, historical gallery row retention through migration `0020`, and the obsolete recovery build guards were checked locally. Production verification is pending authorization. Follow the [rollout and templates checklist](CLOUDFLARE_DEPLOYMENT.md#phase-135-trial-configuration-and-templates) and [rollback procedure](R2_MEDIA_RUNBOOK.md#rollback).
+
+### Requirement 8 proposal
+
+- Give each plan a stable ID scoped to its café. Renaming or reordering a plan keeps its ID. Retire plan IDs with history and keep them reserved. Deleting an assigned plan requires an explicit unassignment or reassignment.
+- Allow admin assignment only when both the device and plan belong to the same café. Record the actor and effective time with the change. Keep non-overlapping assignment intervals per device and end its current interval when the device moves cafés or the plan is retired.
+- Resolve each accepted observation against those intervals using its validated observation time and the café recorded on the measurement. Store the resulting association with the durable measurement in the same transaction. Preserve the first accepted association on replay. Rows without an applicable assignment remain unassigned. Historic assignments and plan labels remain readable after moves or retirement.
+- Keep Android v1 and the existing café-level views compatible. A plan-specific view should use one designated source per metric where sensors overlap, preserve real and simulated separation, and return no data when coverage is unknown. Seat availability requires an explicit seat observation. Approve the backend data model and the admin and plan UI before implementation.
+
+[API гэрээ](PHASE11_API_CONTRACT.md#phase-135-backend-contract) · [OpenAPI](openapi.yaml)
+
+Доорх хэсгүүд нь анхны хүсэлт ба өмнөх хэрэгжүүлэлтийн түүх.
+
 ## 1. Хамтрах маягт (`POST /api/v1/applications`)
 
 Одоо `server/routes/partner.mjs` болон `cloudflare/partner.mjs` хоёулаа дараах талбаруудыг заавал
@@ -75,7 +111,7 @@ Frontend одоо зураглалд чөлөөт объект (`layout.items`),
   - нэр ≤ 40 тэмдэгт
   - давхар −1…9 бүхэл тоо
   - нийт ≤ 256 KB
-- Хязгаараас гарсан өгөгдлийг бүхэлд нь буцаана (`null`). «Бэлэн» төлөвтэй хадгалалт 400 авна.
+- Хязгаараас гарсан өгөгдлийг бүхэлд нь буцаана (`null`). Админ хадгалалт бүх төлөвт 400 авна (Phase 13.5).
 - Нэг зураглалтай кафе хуучин хэлбэрээрээ хадгалагдана. Хуучин өгөгдлийг migration-гүйгээр, дахин
   бичихгүйгээр ашиглана. Хуучин `sanitizeLayout`-ийн хөлдөөсөн хуулбартай харьцуулсан тест
   (`tests/layout-sanitize.test.mjs`) хуучин өгөгдлийн үр дүн яг ижил гэдгийг баталдаг.
@@ -113,7 +149,7 @@ KV namespace-ийг орчин бүрт тусад нь тохируулна:
 | Локал хөгжүүлэлт, тест | `wrangler.dev.jsonc` (хөгжүүлэгчийн аккаунт `6888b98e…`, worker `livespace-dev`) | `802c68b8a7d64f11a5d7257e8da3b5a7`. `--local` үед зөвхөн `.wrangler/` доторх локал хуулбар хэрэглэгдэнэ |
 | `npm run test:cloudflare` | `wrangler.jsonc` + локал stub (`unstable_dev({ kv })`) | бодит ID ашиглахгүй |
 | Production | `wrangler.jsonc` (аккаунт `9e5256db…`) | **одоогоор байхгүй**. Binding нэмээгүй тул зөвхөн суурь загвар харагдана, бичих хүсэлт 503 буцаана |
-| Recovery | `wrangler.recovery.jsonc`, `wrangler.phase72-recovery.jsonc` | өөрчлөөгүй |
+| Recovery | `wrangler.recovery.jsonc`, `wrangler.phase72-recovery.jsonc` | Phase 13.5-аас ашиглахгүй. KV ба R2 binding-тэй баталгаажсан хувилбарыг сонгоно. |
 
 | # | Хүсэлт | Яагаад |
 |---|---|---|

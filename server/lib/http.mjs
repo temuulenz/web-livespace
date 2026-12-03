@@ -27,7 +27,8 @@ export function createRouter() {
         if (!found) continue;
         pathMatched = true;
         if (route.method !== ctx.method) continue;
-        ctx.params = Object.fromEntries(route.names.map((name, i) => [name, decodeURIComponent(found[i + 1])]));
+        try { ctx.params = Object.fromEntries(route.names.map((name, i) => [name, decodeURIComponent(found[i + 1])])); }
+        catch { throw badRequest('Invalid request path encoding'); }
         for (const handler of route.handlers) {
           const result = await handler(ctx);
           if (ctx.res.writableEnded || result === false) break;
@@ -40,26 +41,38 @@ export function createRouter() {
   };
 }
 
-export function readBody(req, limit) {
-  return new Promise((resolveBody, reject) => {
-    let size = 0;
-    const chunks = [];
-    req.on('data', chunk => {
+async function readBody(req, limit, onLimit) {
+  let size = 0;
+  const chunks = [];
+  try {
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
       size += chunk.length;
-      if (size > limit) { reject(new HttpError(413, 'payload_too_large', `Request body exceeds ${Math.round(limit / 1024)} KB`)); req.destroy(); return; }
+      if (size > limit) {
+        onLimit();
+        throw new HttpError(413, 'payload_too_large', `Request body exceeds ${Math.round(limit / 1024)} KB`);
+      }
       chunks.push(chunk);
-    });
-    req.on('end', () => resolveBody(Buffer.concat(chunks)));
-    req.on('error', reject);
-  });
+    }
+  } catch (error) {
+    if (req.aborted || error.code === 'ERR_STREAM_PREMATURE_CLOSE') throw badRequest('Incomplete request body');
+    throw error;
+  }
+  return Buffer.concat(chunks);
 }
 
 export async function readJson(ctx, limit = 64 * 1024) {
   if (!/^application\/json\b/i.test(ctx.req.headers['content-type'] || '')) throw new HttpError(415, 'unsupported_media_type', 'Content-Type must be application/json');
-  const buffer = await readBody(ctx.req, limit);
+  const buffer = await readBody(ctx.req, limit, () => {
+    ctx.req.pause();
+    ctx.res.setHeader('Connection', 'close');
+  });
   if (!buffer.length) return {};
-  try { const value=JSON.parse(buffer.toString('utf8'));if(!value||typeof value!=='object'||Array.isArray(value))throw 0;return value; }
-  catch { throw badRequest('Malformed JSON'); }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buffer);
+    const value = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw badRequest('Malformed JSON');
+    return value;
+  } catch { throw badRequest('Malformed JSON'); }
 }
 
 export function parseCookies(header = '') {
@@ -90,14 +103,14 @@ export function sendError(res, error) {
   const status = error instanceof HttpError ? error.status : 500;
   const payload = { error: { code: error instanceof HttpError ? error.code : 'internal', message: error instanceof HttpError ? error.message : 'Internal server error' } };
   if (error instanceof HttpError && error.details) payload.error.details = error.details;
-  sendJson(res, status, payload);
+  sendJson(res, status, payload, status === 429 && error.retryAfter ? {'Retry-After': String(error.retryAfter)} : {});
 }
 
 export const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
   'X-Frame-Options': 'SAMEORIGIN',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(self)',
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data: blob: https://tiles.openfreemap.org; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://unpkg.com; font-src https://fonts.gstatic.com; script-src 'self' https://unpkg.com; worker-src 'self' blob:; connect-src 'self' https://tiles.openfreemap.org; frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 };
 

@@ -1,8 +1,10 @@
+import { HISTORY_SAMPLE_FILTER, HOURLY_REPORT_DEVICE } from '../shared/hourly-cafe-report.mjs';
 import { APIError as HttpError, first, all } from './core.mjs';
 import { SENSOR_ID } from '../server/lib/telemetry-schema.mjs';
 
+const historyClock = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Ulaanbaatar', weekday: 'short', hour: '2-digit', hourCycle: 'h23' });
 const localFeatures = seconds => {
-  const parts = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Ulaanbaatar', weekday: 'short', hour: '2-digit', hourCycle: 'h23' }).formatToParts(new Date(seconds * 1000));
+  const parts = historyClock.formatToParts(new Date(seconds * 1000));
   return { localHour: Number(parts.find(p => p.type === 'hour').value), dayOfWeek: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.find(p => p.type === 'weekday').value) };
 };
 export function createSensorHistory(db, config) {
@@ -21,39 +23,37 @@ export function createSensorHistory(db, config) {
     if (query.device_id && !SENSOR_ID.test(query.device_id)) throw new HttpError(422, 'invalid_device', 'Invalid device ID');
     return { source, interval, limit, from: new Date(from).toISOString(), to: new Date(to).toISOString(), deviceId: query.device_id || null };
   }
-  async function read(cafeId, query = {}, { privateView = false } = {}) {
-    const o = options(query);
+  async function read(cafeId, query = {}, { privateView = false, aggregatesOnly = false, selection = options(query) } = {}) {
+    const o = selection;
     // A count from overlapping cameras cannot be summed or treated as one series.
     // Default to a single latest reporting device for this cafe/source/range.
-    const devices = o.deviceId ? [] : await all(db, "SELECT id FROM devices WHERE cafe_id=?", cafeId);
-    const candidates = o.deviceId ? [] : (await Promise.all(devices.map(async d => {
-      const args=[d.id,cafeId,o.source,o.from,o.to];
-      // Two bounded seeks preserve preference for a device with people samples.
-      return await first(db, `SELECT device_id,ts,id,observed_people FROM measurements
-        WHERE device_id=? AND cafe_id=? AND data_source=? AND message_id IS NOT NULL AND ts>=? AND ts<?
-        AND observed_people IS NOT NULL ORDER BY ts DESC,id DESC LIMIT 1`,...args)
-        || await first(db, `SELECT device_id,ts,id,observed_people FROM measurements
-        WHERE device_id=? AND cafe_id=? AND data_source=? AND message_id IS NOT NULL AND ts>=? AND ts<?
-        ORDER BY ts DESC,id DESC LIMIT 1`,...args);
-    }))).filter(Boolean).sort((a,b)=>Number(b.observed_people!=null)-Number(a.observed_people!=null) || b.ts.localeCompare(a.ts) || b.id-a.id);
-    const deviceId=o.deviceId || candidates[0]?.device_id;
+    let deviceId = o.deviceId;
+    if (aggregatesOnly) {
+      deviceId = (await first(db, HOURLY_REPORT_DEVICE, cafeId, o.source, o.from, o.to,
+        o.source === 'simulated' ? 1 : 0, config.sensorStaleAfterSec))?.device_id;
+    } else if (!deviceId) {
+      // Keep the two seeks per device in SQL. An ID lookup materializes only its
+      // winning observation. The second seek is skipped when the first succeeds.
+      const range = 'device_id=d.id AND cafe_id=d.cafe_id AND data_source=? AND message_id IS NOT NULL AND ts>=? AND ts<?';
+      const newest = 'ORDER BY ts DESC,id DESC LIMIT 1';
+      const args = [o.source,o.from,o.to];
+      deviceId = (await first(db, `SELECT m.device_id FROM devices d JOIN measurements m ON m.id=COALESCE(
+        (SELECT id FROM measurements WHERE ${range} AND observed_people IS NOT NULL ${newest}),
+        (SELECT id FROM measurements WHERE ${range} ${newest}))
+        WHERE d.cafe_id=? ORDER BY m.observed_people IS NOT NULL DESC,m.ts DESC,m.id DESC LIMIT 1`,
+        ...args,...args,cafeId))?.device_id;
+    }
     const where = 'cafe_id = ? AND data_source = ? AND device_id = ? AND message_id IS NOT NULL AND ts >= ? AND ts < ?';
     const args = [cafeId, o.source, deviceId || '', o.from, o.to];
-    const readings = await all(db, `SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`, ...args, o.limit);
+    const readings = aggregatesOnly || !deviceId ? [] : await all(db, `SELECT * FROM measurements WHERE ${where} ORDER BY ts DESC, id DESC LIMIT ?`, ...args, o.limit);
     const seconds = o.interval * 60, cadence = config.sensorExpectedIntervalSec;
-    const rows = await all(db, `SELECT CAST(unixepoch(ts) / ? AS INTEGER) * ? AS bucket,
+    const rows = !deviceId ? [] : await all(db, `SELECT CAST(unixepoch(ts) / ? AS INTEGER) * ? AS bucket,
       COUNT(*) AS totalSamples, COUNT(observed_people) AS sampleCount,
       AVG(observed_people) AS averageObservedPeople, MIN(observed_people) AS minimumObservedPeople, MAX(observed_people) AS maximumObservedPeople,
       AVG(CASE WHEN noise_calibrated = 1 THEN noise_db END) AS averageCalibratedDbSpl,
       COUNT(CASE WHEN noise_calibrated = 1 THEN noise_db END) AS calibratedNoiseSamples,
       COUNT(DISTINCT CASE WHEN observed_people IS NOT NULL THEN CAST((unixepoch(ts) % ?) / ? AS INTEGER) END) AS coveredSlots
-      FROM measurements WHERE ${where} AND is_test = ?
-      AND unixepoch(ts) IS NOT NULL AND unixepoch(received_at, 'subsec') - unixepoch(ts, 'subsec') BETWEEN -60 AND ?
-      AND (observed_people IS NULL OR (typeof(observed_people) = 'integer' AND observed_people BETWEEN 0 AND 10000))
-      AND (occupancy_confidence IS NULL OR occupancy_confidence BETWEEN 0 AND 1)
-      AND (noise_dbfs IS NULL OR noise_dbfs BETWEEN -160 AND 0)
-      AND (noise_rms IS NULL OR noise_rms BETWEEN 0 AND 1)
-      AND (noise_db IS NULL OR (noise_calibrated = 1 AND noise_db BETWEEN 0 AND 140))
+      FROM measurements WHERE ${where} AND ${HISTORY_SAMPLE_FILTER}
       GROUP BY bucket ORDER BY bucket`, seconds, seconds, seconds, cadence, ...args, o.source === 'simulated' ? 1 : 0, config.sensorStaleAfterSec);
     return {
       source: o.source, intervalMinutes: o.interval, since: o.from, until: o.to, timezone: 'Asia/Ulaanbaatar',
@@ -72,5 +72,5 @@ export function createSensorHistory(db, config) {
       })
     };
   }
-  return { read };
+  return { read, options };
 }

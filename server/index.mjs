@@ -6,7 +6,7 @@ const config = loadConfig();
 const app = await createApp(config);
 const address = await app.listen();
 console.log(`LiveSpace → http://${address.address}:${address.port}  (data: ${config.dataDir})`);
-if (!config.adminEmail) console.log('No admin configured. Create one with: npm run create-admin -- <email> <password>');
+if (!config.adminEmail) console.log('No admin configured. Create one with: npm run create-admin -- <email>');
 
 const stop = async () => { await app.close(); process.exit(0); };
 process.on('SIGINT', stop);

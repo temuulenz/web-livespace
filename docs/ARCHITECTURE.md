@@ -35,7 +35,7 @@ Administrator-account management is restricted to the immutable Super Admin iden
 | Browse home, map, search, filter by goal, café pages, visualizations, seats/noise/Wi-Fi | ✓ | ✓ | ✓ | ✓ |
 | Save favourites (♡), see them after logging in again | login window | ✓ | ✓ | ✓ |
 | Submit a partnership application | ✓ | ✓ (linked to the account) | ✓ | ✓ |
-| Owner dashboard `#owner`: own café's status, visualization, devices, live data, edit hours/phone/description | | | ✓ own cafés only | ✓ |
+| Owner dashboard `#owner`: own café's status, visualization, devices, live data, edit hours, contact details, address, district and description | | | ✓ own cafés only | ✓ |
 | Admin dashboard `#admin` | | | | ✓ |
 
 The logged-in site is the same as the guest site. The only additions are an account button in the header and the pages for each role. Photographs are private: only the café's owner and admins can load them.
@@ -50,9 +50,9 @@ The logged-in site is the same as the guest site. The only additions are an acco
 
 ### Café owner onboarding
 
-1. The guest opens **Хамтын ажиллагаа** (Partnership) and submits the form. It keeps the original fields and adds address, hours, seats, goals, description and **3–4 photographs**, which are resized in the browser to at most 1600 px.
+1. The guest opens **Хамтын ажиллагаа** (Partnership) and submits the form. The existing browser form still asks for 3–4 resized photos. The backend accepts 0–4 and allows the owner to append photos privately later up to the same total.
 2. The server stores the application, the photos and a new café in status `submitted`, and returns a one-time **claim token**.
-3. The **owner account** window opens straight away (e-mail pre-filled). Creating the account links it to the café. Someone who already has an account can sign in and link instead. If the window is closed, the partner page offers to finish later.
+3. The existing form offers account creation or sign-in. During the trial, staff create or assign owner accounts through admin tools. An authorized signed-in account can claim an unassigned application. The optional guest owner registration requires an explicit environment flag.
 4. On `#owner` the owner sees "Таны хүсэлтийг хүлээн авлаа…" (your application has been received) and the 7-step progress. There are no live numbers until real sensors report; the dashboard explains this instead of showing invented values.
 
 ### Setup workflow (admin)
@@ -113,6 +113,8 @@ See [SENSOR_API.md](SENSOR_API.md) for the legacy HTTP format, SSE/polling and d
 | `LS_SEED_DEMO` | `1` | Seed the 12 demo cafés into an empty database |
 | `LS_MAX_PHOTO_MB` | `4` | Per-photo upload limit |
 | `NODE_ENV=production` or `LS_SECURE_COOKIES=1` | | `Secure` cookies (HTTPS) |
+| `LS_PUBLIC_REGISTRATION_ENABLED=1` | Off | Enable guest account signup |
+| `LS_OWNER_SELF_REGISTRATION_ENABLED=1` | Off | Enable guest signup with a one-time application claim |
 | `LS_TRUST_PROXY=1` | | Use `X-Forwarded-For` for rate limits behind a proxy |
 
 ## Security notes
@@ -123,7 +125,7 @@ See [SENSOR_API.md](SENSOR_API.md) for the legacy HTTP format, SSE/polling and d
 - Login, registration and applications are rate-limited, per IP and per device.
 - Uploaded photos are checked by their file signature, not their name.
 - Static serving uses an allow-list, so `server/`, `data/`, `tests/` and `.git` are never served.
-- Every page gets a CSP and the usual security headers.
+- Every page gets a CSP and allows same-origin geolocation. Browser camera and microphone access remain disabled. The server stores café GPS only. Public location uses a validated stored pair with existing SVG coordinates as the approximate fallback.
 - Device tokens are hashed and can be rotated or revoked.
 
 ## Deployment

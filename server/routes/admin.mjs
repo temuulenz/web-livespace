@@ -3,13 +3,16 @@ import {authorizedWrite} from '../lib/authorized-write.mjs';
 import { readJson, sendJson, notFound, HttpError, badRequest } from '../lib/http.mjs';
 import { requireRole, newId, newToken, sha256, publicUser } from '../lib/auth.mjs';
 import { json, now, transaction } from '../lib/db.mjs';
-import { SETUP_STATUSES, NEW_CAFE_STATUSES, VIS_STATUSES, parseHours, projectToMap } from '../../js/live/levels.js';
-import { sanitizeLayout } from '../services/visualization.mjs';
+import { SETUP_STATUSES, NEW_CAFE_STATUSES, VIS_STATUSES, parseHours } from '../../js/live/levels.js';
+import { resolveVisualizationLayout, VISUALIZATION_BODY_LIMIT } from '../services/visualization.mjs';
+import { cafeLocation, hasGps, requireCafeLocation } from '../../shared/cafe-location.mjs';
 import { ownerCafeView } from './owner.mjs';
 import { deviceStatus } from '../services/sensor-state.mjs';
 import { createCafeOwnership } from '../services/cafe-ownership.mjs';
 
-const EDITABLE = { name: ['text', 80], category: ['text', 40], district: ['text', 40], address: ['text', 200], hours: ['hours'], phone: ['text', 30], contact_name: ['text', 80], email: ['text', 200], description: ['text', 1000], lat: ['number', -90, 90], lng: ['number', -180, 180], map_x: ['number', 0, 1000], map_y: ['number', 0, 680], total_seats: ['int', 1, 2000], sort_order: ['int', 0, 100000], data_mode: ['enum', ['demo', 'live']], tags: ['tags'], demo: ['demo'] };
+const EDITABLE = { name: ['text', 80], category: ['text', 40], district: ['text', 40], address: ['text', 200], hours: ['hours'], phone: ['text', 30], contact_name: ['text', 80], email: ['text', 200], description: ['text', 1000], total_seats: ['int', 1, 2000], sort_order: ['int', 0, 100000], data_mode: ['enum', ['demo', 'live']], tags: ['tags'], demo: ['demo'] };
+
+const fail = (...args) => { throw new HttpError(...args); };
 
 function cleanEdit(body) {
   const out = {}, details = {};
@@ -47,13 +50,14 @@ export function register(router, deps) {
   router.get('/api/v1/admin/overview', ctx => {
     admin(ctx);
     const count = (sql, ...args) => db.prepare(sql).get(...args).n;
+    const cafeCounts = db.prepare("SELECT COUNT(*) AS cafes, COUNT(CASE WHEN status = 'active' THEN 1 END) AS active FROM cafes").get();
+    const devices = db.prepare('SELECT id, cafe_id, enabled, connection_status, last_seen_at FROM devices WHERE revoked_at IS NULL').all();
     sendJson(ctx.res, 200, {
-      cafes: count('SELECT COUNT(*) n FROM cafes'),
-      active: count("SELECT COUNT(*) n FROM cafes WHERE status = 'active'"),
+      ...cafeCounts,
       pending_applications: count("SELECT COUNT(*) n FROM cafes c JOIN applications a ON a.cafe_id = c.id WHERE c.status NOT IN ('active', 'rejected')"),
       owners: count("SELECT COUNT(*) n FROM users WHERE role = 'owner'"),
-      devices: count('SELECT COUNT(*) n FROM devices WHERE revoked_at IS NULL'),
-      devices_online: db.prepare('SELECT * FROM devices WHERE revoked_at IS NULL').all().filter(d => deviceStatus(db, config, d) === 'online').length,
+      devices: devices.length,
+      devices_online: devices.filter(d => deviceStatus(db, config, d) === 'online').length,
       measurements_24h: count('SELECT COUNT(*) n FROM measurements WHERE received_at > ?', new Date(Date.now() - 86400000).toISOString()),
       stream_clients: hub.size,
       config: { poll_interval_sec: config.pollIntervalSec, stale_after_sec: config.staleAfterSec, device_offline_sec: config.deviceOfflineSec, visualization_provider: customizer.provider }
@@ -79,14 +83,20 @@ export function register(router, deps) {
 
   router.patch('/api/v1/admin/cafes/:id', async ctx => {
     admin(ctx);
-    const row = getCafe(ctx.params.id);
-    const next = cleanEdit(await readJson(ctx));
-    // Moving the address moves the pin unless the map position is set explicitly.
-    if ((next.lat != null || next.lng != null) && next.map_x === undefined && next.map_y === undefined) {
-      const p = projectToMap(next.lat ?? row.lat, next.lng ?? row.lng); next.map_x = p.x; next.map_y = p.y;
-    }
-    if (Object.keys(next).length) authorizedWrite(db,ctx.user,null,'admin',()=>db.prepare(`UPDATE cafes SET ${Object.keys(next).map(k => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`).run(...Object.values(next), now(), row.id));
-    const updated = getCafe(row.id);
+    const body = await readJson(ctx);
+    const fields = cleanEdit(body);
+    const updated = authorizedWrite(db, ctx.user, null, 'admin', () => {
+      const row = getCafe(ctx.params.id);
+      const location = cafeLocation(body, row, fail);
+      const next = { ...fields, ...location };
+      if (row.status === 'active' && (Object.keys(location).length && hasGps(row) || next.data_mode === 'live' && row.data_mode !== 'live')) {
+        requireCafeLocation({ ...row, ...next }, fail);
+      }
+      if (!Object.keys(next).length) return row;
+      db.prepare(`UPDATE cafes SET ${Object.keys(next).map(k => `${k} = ?`).join(', ')}, updated_at = ? WHERE id = ?`)
+        .run(...Object.values(next), now(), row.id);
+      return getCafe(row.id);
+    });
     publish(updated);
     sendJson(ctx.res, 200, { ok: true });
   });
@@ -112,8 +122,7 @@ export function register(router, deps) {
     const { owner_email: ownerEmail = null, status = 'contacting', ...fields } = await readJson(ctx);
     if (typeof fields.name !== 'string' || !fields.name.trim()) throw new HttpError(422, 'validation_failed', 'Кафены нэр оруулна уу', { name: 'заавал' });
     if (!NEW_CAFE_STATUSES.includes(status)) throw badRequest(`status must be one of ${NEW_CAFE_STATUSES.join(', ')}`);
-    const next = cleanEdit(fields);
-    if (next.lat != null && next.lng != null && next.map_x === undefined && next.map_y === undefined) { const p = projectToMap(next.lat, next.lng); next.map_x = p.x; next.map_y = p.y; }
+    const next = { ...cleanEdit(fields), ...cafeLocation(fields, {}, fail) };
     const id = newId('cafe'), t = now(), row = { ...next, id, status, created_at: t, updated_at: t };
     authorizedWrite(db, ctx.user, null, 'admin', () => {
       db.prepare(`INSERT INTO cafes (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row));
@@ -129,29 +138,33 @@ export function register(router, deps) {
   // Setup workflow: submitted → under_review → contacting → visualization → sensors → testing → active (or rejected).
   router.post('/api/v1/admin/cafes/:id/status', async ctx => {
     admin(ctx);
-    const row = getCafe(ctx.params.id);
     const { status, note = '' } = await readJson(ctx);
     if (!SETUP_STATUSES.includes(status)) throw badRequest(`status must be one of ${SETUP_STATUSES.join(', ')}`);
-    if (status === 'active' && row.data_mode === 'live' && row.map_x == null) throw new HttpError(422, 'missing_location', 'Идэвхжүүлэхээс өмнө газрын зураг дээрх байршлыг оруулна уу');
-    authorizedWrite(db,ctx.user,null,'admin', () => {
+    const previousStatus = authorizedWrite(db,ctx.user,null,'admin', () => {
+      const row = getCafe(ctx.params.id);
+      if (status === 'active' && row.status !== 'active') requireCafeLocation(row, fail);
       db.prepare('UPDATE cafes SET status = ?, updated_at = ? WHERE id = ?').run(status, now(), row.id);
       db.prepare('INSERT INTO status_history (cafe_id, from_status, to_status, note, actor_id, at) VALUES (?, ?, ?, ?, ?, ?)').run(row.id, row.status, status, String(note).slice(0, 500), ctx.user.id, now());
+      return row.status;
     });
-    publish(getCafe(row.id), row.status);
+    publish(getCafe(ctx.params.id), previousStatus);
     sendJson(ctx.res, 200, { ok: true, status });
   });
 
   router.put('/api/v1/admin/cafes/:id/visualization', async ctx => {
     admin(ctx);
-    const row = getCafe(ctx.params.id);
-    const body = await readJson(ctx);
+    const body = await readJson(ctx, VISUALIZATION_BODY_LIMIT);
     if (!VIS_STATUSES.some(([key]) => key === body.status)) throw badRequest('status must be not_started, in_progress or ready');
-    const current = json(row.visualization, {});
-    const layout = body.layout ? sanitizeLayout(body.layout) : current.layout || null;
-    if (body.status === 'ready' && !layout) throw badRequest('A ready visualization needs a layout');
-    const visualization = { ...current, status: body.status, layout, notes: typeof body.notes === 'string' ? body.notes.slice(0, 2000) : current.notes || '', generator: body.generator || 'manual', updated_at: now() };
-    authorizedWrite(db,ctx.user,null,'admin',()=>db.prepare('UPDATE cafes SET visualization = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(visualization), now(), row.id));
-    publish(getCafe(row.id));
+    const visualization = authorizedWrite(db, ctx.user, null, 'admin', () => {
+      const row = getCafe(ctx.params.id);
+      const current = json(row.visualization, {});
+      const layout = resolveVisualizationLayout(body.layout, current.layout, message => { throw badRequest(message); });
+      if (body.status === 'ready' && !layout) throw badRequest('A ready visualization needs a layout');
+      const value = { ...current, status: body.status, layout, notes: typeof body.notes === 'string' ? body.notes.slice(0, 2000) : current.notes || '', generator: body.generator || 'manual', updated_at: now() };
+      db.prepare('UPDATE cafes SET visualization = ?, updated_at = ? WHERE id = ?').run(JSON.stringify(value), now(), row.id);
+      return value;
+    });
+    publish(getCafe(ctx.params.id));
     sendJson(ctx.res, 200, { visualization });
   });
 

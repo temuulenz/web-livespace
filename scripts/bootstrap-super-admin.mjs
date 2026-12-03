@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openDatabase, transaction } from '../server/lib/db.mjs';
+import { hiddenPassword } from '../server/lib/operator-password.mjs';
 import { loadConfig } from '../server/config.mjs';
 import { superAdminBootstrap } from '../server/lib/super-admin-bootstrap.mjs';
 import { SUPER_ADMIN_EMAIL } from '../server/services/user-access.mjs';
@@ -36,13 +37,7 @@ const sql=remote?{
   first:async(query,...params)=>db.prepare(query).get(...params),
   batch:async entries=>transaction(db,()=>entries.forEach(([query,...params])=>db.prepare(query).run(...params)))
 };
-async function hiddenPassword(prompt) {
-  if(!process.stdin.isTTY) throw new Error('A terminal is required to enter a new password securely');
-  process.stdout.write(prompt);process.stdin.setRawMode(true);process.stdin.resume();
-  return new Promise((resolve,reject)=>{let value='';const done=()=>{process.stdin.setRawMode(false);process.stdin.pause();process.stdin.off('data',read);process.stdout.write('\n');};const read=chunk=>{
-    for(const c of chunk.toString()) {if(c==='\u0003'){done();reject(new Error('Cancelled'));return;}if(c==='\r'||c==='\n'){done();resolve(value);return;}if(c==='\u007f'||c==='\b')value=value.slice(0,-1);else if(c>=' ')value+=c;}
-  };process.stdin.on('data',read);});
-}
+
 try {
   if(!remote)db=openDatabase(loadConfig().dbFile);
   const existing=await sql.first('SELECT id FROM users WHERE email=? COLLATE NOCASE',SUPER_ADMIN_EMAIL);

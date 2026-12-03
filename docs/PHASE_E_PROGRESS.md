@@ -1,5 +1,7 @@
 # Phase E production checkpoint — 2026-11-16
 
+> Historical record. The configurations referenced here are unsupported for current recovery. Use the [R2-aware recovery procedure](R2_MEDIA_RUNBOOK.md#rollback).
+
 **Current state: production is deployed and 12 production checks passed. The account verification blocker below is historical and resolved by dashboard sign-in.** See the final deployment section at the end. Physical Android remains unverified.
 
 Branch: `feature/cloudflare`. Session began clean, with no Wrangler config or repository GitHub build workflow. Read-only production health inspection returned HTTP 404. No production deployment, remote resource creation, commit, push, merge, branch change or paid-service activation was performed. The public frontend deployment is untouched.
@@ -148,7 +150,7 @@ Directory mode 0700, token mode 0600. Admin login is in the adjacent private `ad
 
 Before the final cleanup run, D1 usage snapshot was 168 kB, 1,294 rows read and 166 rows written/24h (lagging counters, including setup). Steady cadence estimates remain 10 D1 writes per accepted reading: one device/15s = 57,600/day; three/45s = 57,600/day; five/60s = 72,000/day, before non-telemetry overhead. Heartbeats and duplicates write no D1 rows. Keep five-second use to short demos.
 
-Prepared and dry-run-verified [frontend recovery](../wrangler.recovery.jsonc) and [recovery entry](../cloudflare/recovery.mjs). Command: `npx wrangler deploy --config wrangler.recovery.jsonc`, after stopping devices. This deploys the backed-up public assets to the same Worker, retains D1/DO namespaces and migration history, and responds 503 to new backend requests. No recovery was actually deployed. Restore normal backend with `npx wrangler deploy`. Direct rollback to the former static-only version can be restricted by DO migration compatibility.
+Prepared and dry-run-verified [frontend recovery](../wrangler.recovery.jsonc) and [recovery entry](../cloudflare/recovery.mjs). The historical deployment command has been retired. This deploys the backed-up public assets to the same Worker, retains D1/DO namespaces and migration history, and responds 503 to new backend requests. No recovery was actually deployed. Restore normal backend with `npx wrangler deploy`. Direct rollback to the former static-only version can be restricted by DO migration compatibility.
 
 Additional files in this rollout: [guarded bootstrap apply](../scripts/cloudflare-apply-bootstrap.mjs), the recovery files above, actual-ID Wrangler configuration, private-mode production verification helper cleanup, and production deployment/testing/protocol/README documentation. Credentials and backup artifacts are git-ignored. Local Node fallback remains intact; prior local results are 72 Node, 26 focused sensors, 19 Cloudflare, 16 static browser and 11 Node browser E2E checks.
 

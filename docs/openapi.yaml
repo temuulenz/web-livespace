@@ -1,9 +1,9 @@
 {
   "openapi": "3.0.3",
   "info": {
-    "title": "LiveSpace Phase 11 backend API",
-    "version": "11F-partial",
-    "description": "Menu, inventory, reviews, promotions, venue event analytics and readiness. Research, notifications and resource-control acceptance remain incomplete. Business mutations may return 409 access_changed after transactional permission recheck."
+    "title": "LiveSpace backend API",
+    "version": "13.5-review",
+    "description": "Café and owner lifecycle, menu, inventory, reviews, promotions, venue event analytics and readiness. Research, notifications and resource-control acceptance remain incomplete. Business mutations may return 409 access_changed after transactional permission recheck."
   },
   "servers": [
     {
@@ -12,6 +12,447 @@
     }
   ],
   "paths": {
+    "/api/v1/cafes": {
+      "get": {
+        "summary": "List active cafés",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public catalogue",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "cafes": {"type": "array", "items": {"$ref": "#/components/schemas/PublicCafeLocation"}},
+                    "server_time": {"type": "string", "format": "date-time"}
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/cafes/{cafe}": {
+      "parameters": [{"name": "cafe", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "summary": "Read an active café",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Public café detail",
+            "content": {
+              "application/json": {
+                "schema": {"type": "object", "properties": {"cafe": {"$ref": "#/components/schemas/PublicCafeLocation"}}}
+              }
+            }
+          },
+          "404": {"description": "Cafe is not public"}
+        }
+      }
+    },
+    "/api/v1/auth/register": {
+      "post": {
+        "summary": "Register a guest account when enabled",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password"],
+                "properties": {
+                  "email": {"type": "string", "maxLength": 200, "format": "email"},
+                  "password": {"type": "string", "maxLength": 200, "minLength": 8},
+                  "name": {"type": "string", "maxLength": 100}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "Account and session cookie"},
+          "403": {"description": "registration_disabled unless opted in"},
+          "422": {"description": "Invalid account details"},
+          "429": {"description": "Rate limited"}
+        }
+      }
+    },
+    "/api/v1/auth/register-owner": {
+      "post": {
+        "summary": "Register with a one-time claim when enabled",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["email", "password", "claim_token"],
+                "properties": {
+                  "email": {"type": "string", "maxLength": 200, "format": "email"},
+                  "password": {"type": "string", "maxLength": 200, "minLength": 8},
+                  "name": {"type": "string", "maxLength": 100},
+                  "claim_token": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "Owner account and session cookie"},
+          "400": {"description": "Invalid or used claim"},
+          "403": {"description": "registration_disabled unless opted in"},
+          "422": {"description": "Invalid account details"},
+          "429": {"description": "Rate limited"}
+        }
+      }
+    },
+    "/api/v1/applications": {
+      "post": {
+        "summary": "Submit a café partnership application",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["cafe_name", "contact_name", "phone", "district", "address", "hours"],
+                "properties": {
+                  "lat": {"type": "number", "minimum": -90, "maximum": 90, "nullable": true},
+                  "lng": {"type": "number", "minimum": -180, "maximum": 180, "nullable": true},
+                  "map_x": {"type": "number", "minimum": 0, "maximum": 1000, "nullable": true},
+                  "map_y": {"type": "number", "minimum": 0, "maximum": 680, "nullable": true},
+                  "cafe_name": {"type": "string", "maxLength": 80},
+                  "contact_name": {"type": "string", "maxLength": 80},
+                  "phone": {"type": "string", "maxLength": 30},
+                  "district": {"type": "string", "maxLength": 40},
+                  "address": {"type": "string", "maxLength": 200},
+                  "hours": {"type": "string", "maxLength": 20},
+                  "email": {"type": "string", "maxLength": 200, "format": "email", "nullable": true},
+                  "description": {"type": "string", "maxLength": 1000, "nullable": true},
+                  "category": {"type": "string", "maxLength": 40, "default": "Кафе", "nullable": true},
+                  "photos": {"type": "array", "items": {"type": "string"}, "maxItems": 4, "nullable": true}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "New application",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "application_id": {"type": "string"},
+                    "cafe_id": {"type": "string"},
+                    "claim_token": {"type": "string", "nullable": true},
+                    "status": {"type": "string", "enum": ["submitted"]}
+                  }
+                }
+              }
+            }
+          },
+          "413": {"description": "Request or photo too large"},
+          "422": {"description": "Validation failed"}
+        }
+      }
+    },
+    "/api/v1/owner/cafes/{cafe}": {
+      "parameters": [{"name": "cafe", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "patch": {
+        "summary": "Update details of an owned café",
+        "security": [{"cookieSession": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "address": {"type": "string", "maxLength": 200, "nullable": true},
+                  "district": {"type": "string", "maxLength": 40, "nullable": true},
+                  "hours": {"type": "string", "maxLength": 20, "nullable": true},
+                  "phone": {"type": "string", "maxLength": 30, "nullable": true},
+                  "contact_name": {"type": "string", "maxLength": 80, "nullable": true},
+                  "description": {"type": "string", "maxLength": 1000, "nullable": true}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Updated owner café view"},
+          "401": {"description": "Sign-in required"},
+          "403": {"description": "Role denied"},
+          "404": {"description": "Cafe not found or not owned by the caller"},
+          "422": {"description": "Invalid details"}
+        }
+      }
+    },
+    "/api/v1/owner/cafes/{cafe}/application-photos": {
+      "parameters": [{"name": "cafe", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "post": {
+        "summary": "Append one private application photo",
+        "security": [{"cookieSession": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["image"],
+                "properties": {"image": {"type": "string", "description": "JPEG, PNG or WebP data URL"}}
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Photo metadata and private URL",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {"type": "string"},
+                    "mime": {"type": "string", "enum": ["image/jpeg", "image/png", "image/webp"]},
+                    "size": {"type": "integer"},
+                    "position": {"type": "integer"},
+                    "url": {"type": "string"}
+                  }
+                }
+              }
+            }
+          },
+          "401": {"description": "Sign-in required"},
+          "403": {"description": "Role denied"},
+          "404": {"description": "Cafe not found or not owned by the caller"},
+          "409": {"description": "Photo cap or changed permissions"},
+          "413": {"description": "Image too large"},
+          "422": {"description": "Invalid image"},
+          "503": {"description": "Media maintenance or storage unavailable"}
+        }
+      }
+    },
+    "/api/v1/owner/cafes/{cafe}/report": {
+      "parameters": [{"name": "cafe", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "get": {
+        "summary": "Read hourly people-count aggregates for an owned café",
+        "security": [{"cookieSession": []}],
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "schema": {"type": "string", "enum": ["today", "yesterday", "week"], "default": "today"},
+            "description": "Ulaanbaatar local calendar dates. Week includes today and six preceding local days."
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "schema": {"type": "string", "enum": ["real", "simulated"], "default": "real"}
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Hourly report or explicit no-data state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "range": {"type": "string", "enum": ["today", "yesterday", "week"]},
+                    "source": {"type": "string", "enum": ["real", "simulated"]},
+                    "status": {"type": "string", "enum": ["available", "no_data"]},
+                    "deviceId": {"type": "string", "nullable": true},
+                    "timezone": {"type": "string", "enum": ["Asia/Ulaanbaatar"]},
+                    "intervalMinutes": {"type": "integer", "enum": [60]},
+                    "since": {"type": "string", "format": "date-time"},
+                    "until": {"type": "string", "format": "date-time"},
+                    "hours": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "timestamp": {"type": "string", "format": "date-time"},
+                          "localHour": {"type": "integer", "minimum": 0, "maximum": 23},
+                          "dayOfWeek": {"type": "integer", "minimum": 0, "maximum": 6},
+                          "averageObservedPeople": {"type": "number"},
+                          "sampleCount": {"type": "integer", "minimum": 1}
+                        }
+                      },
+                      "maxItems": 168
+                    },
+                    "busiestHour": {
+                      "type": "object",
+                      "properties": {
+                        "timestamp": {"type": "string", "format": "date-time"},
+                        "localHour": {"type": "integer", "minimum": 0, "maximum": 23},
+                        "dayOfWeek": {"type": "integer", "minimum": 0, "maximum": 6},
+                        "averageObservedPeople": {"type": "number"},
+                        "sampleCount": {"type": "integer", "minimum": 1}
+                      },
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {"description": "Sign-in required"},
+          "403": {"description": "Role denied"},
+          "404": {"description": "Cafe not found or not owned by the caller"},
+          "422": {"description": "Invalid range or data source"}
+        }
+      }
+    },
+    "/api/v1/admin/cafes/{cafe}/visualization": {
+      "parameters": [{"name": "cafe", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "put": {
+        "summary": "Save a café floor plan",
+        "security": [{"cookieSession": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                  "status": {"type": "string", "enum": ["not_started", "in_progress", "ready"]},
+                  "layout": {
+                    "type": "object",
+                    "nullable": true,
+                    "description": "Up to 256 KiB of layout JSON. Omission or null preserves the saved layout."
+                  },
+                  "notes": {"type": "string", "maxLength": 2000}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Saved visualization"},
+          "401": {"description": "Sign-in required"},
+          "403": {"description": "Role denied"},
+          "404": {"description": "Cafe not found or not owned by the caller"},
+          "400": {"description": "Invalid status or layout. Stored visualization is preserved."},
+          "409": {"description": "Concurrent visualization edit or changed authorization"},
+          "413": {"description": "Request exceeds 272 KiB"}
+        }
+      }
+    },
+    "/api/v1/admin/cafes": {
+      "post": {
+        "summary": "Create an inactive café",
+        "security": [{"cookieSession": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["name"],
+                "properties": {
+                  "name": {"type": "string", "maxLength": 80},
+                  "lat": {"type": "number", "minimum": -90, "maximum": 90, "nullable": true},
+                  "lng": {"type": "number", "minimum": -180, "maximum": 180, "nullable": true},
+                  "map_x": {"type": "number", "minimum": 0, "maximum": 1000, "nullable": true},
+                  "map_y": {"type": "number", "minimum": 0, "maximum": 680, "nullable": true}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {"description": "Draft café created"},
+          "401": {"description": "Sign-in required"},
+          "403": {"description": "Administrator role required"},
+          "404": {"description": "Café not found where applicable"},
+          "409": {"description": "Concurrent write or authorization change"},
+          "422": {"description": "Invalid request or missing required coordinates"}
+        }
+      }
+    },
+    "/api/v1/admin/cafes/{cafe}": {
+      "parameters": [{"name": "cafe", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "patch": {
+        "summary": "Edit café metadata and location",
+        "security": [{"cookieSession": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "lat": {"type": "number", "minimum": -90, "maximum": 90, "nullable": true},
+                  "lng": {"type": "number", "minimum": -180, "maximum": 180, "nullable": true},
+                  "map_x": {"type": "number", "minimum": 0, "maximum": 1000, "nullable": true},
+                  "map_y": {"type": "number", "minimum": 0, "maximum": 680, "nullable": true},
+                  "data_mode": {"type": "string", "enum": ["live", "demo"]}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Metadata saved. Changed GPS determines the SVG projection."},
+          "401": {"description": "Sign-in required"},
+          "403": {"description": "Administrator role required"},
+          "404": {"description": "Café not found where applicable"},
+          "409": {"description": "Concurrent write or authorization change"},
+          "422": {"description": "Invalid request or missing required coordinates"}
+        }
+      }
+    },
+    "/api/v1/admin/cafes/{cafe}/status": {
+      "parameters": [{"name": "cafe", "in": "path", "required": true, "schema": {"type": "string"}}],
+      "post": {
+        "summary": "Change setup or activation status",
+        "security": [{"cookieSession": []}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["status"],
+                "properties": {
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "submitted",
+                      "under_review",
+                      "contacting",
+                      "visualization",
+                      "sensors",
+                      "testing",
+                      "active",
+                      "rejected"
+                    ]
+                  },
+                  "note": {"type": "string", "maxLength": 500}
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {"description": "Status saved"},
+          "401": {"description": "Sign-in required"},
+          "403": {"description": "Administrator role required"},
+          "404": {"description": "Café not found where applicable"},
+          "409": {"description": "Concurrent write or authorization change"},
+          "422": {"description": "Invalid request or missing required coordinates"}
+        }
+      }
+    },
     "/api/v1/cafes/{cafe}/menu": {
       "get": {
         "summary": "Published menu snapshot and stable QR API URL",
@@ -4024,6 +4465,21 @@
       }
     },
     "schemas": {
+    "PublicCafeLocation": {
+      "type": "object",
+      "required": ["id", "lat", "lng"],
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "lat": {"type": "number", "minimum": -90, "maximum": 90, "nullable": true},
+        "lng": {"type": "number", "minimum": -180, "maximum": 180, "nullable": true},
+        "x": {"type": "number", "minimum": 0, "maximum": 1000, "nullable": true},
+        "y": {"type": "number", "minimum": 0, "maximum": 680, "nullable": true},
+        "open": {"type": "boolean", "description": "Scheduled open state, independent of sensor availability"},
+        "opens": {"type": "string", "nullable": true},
+        "live": {"type": "object"}
+      }
+    },
       "CategoryCreate": {
         "type": "object",
         "additionalProperties": false,
