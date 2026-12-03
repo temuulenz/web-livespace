@@ -11,7 +11,7 @@ export async function deviceView(db,d,staleAfterSec=30) {
  return deviceProjection(d,latest?.ts,staleAfterSec);
 }
 function deviceProjection(d,ts,staleAfterSec) {
- const {token_hash,...safe}=d; const s=status(d,ts,staleAfterSec);
+ const {token_hash,control_generation,...safe}=d; const s=status(d,ts,staleAfterSec);
  return {...safe,is_test:!!d.is_test,enabled:!!d.enabled,last_status:parse(d.last_status),status:s,online:s==='online'};
 }
 const SNAPSHOT_ROWS=`SELECT m.*,d.connection_status,d.enabled,d.revoked_at,d.last_seen_at FROM devices d
