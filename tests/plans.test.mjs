@@ -71,5 +71,6 @@ test('plans.js: a design file with several halls (Etugen: А заал, Б заа
   const labels = plans.map(p => P.planInterior(p).items.find(i => i.type === 'label' && /заал/.test(i.text))?.text);
   assert.deepEqual(labels, ['А заал', 'Б заал']);
   assert.equal(P.designPlans({ id: 'K', name: 'Sunny Day Coffee Shop' }), null, 'a one-layout design gets no tabs');
+  assert.equal(P.designPlans({ id: 'E2', name: 'Etugen Student Hub' }).length, 2, 'the café name used on the live site matches too');
   assert.equal(P.designPlans({ id: 'A', name: 'Номт' }), null);
 });

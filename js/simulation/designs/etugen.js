@@ -89,7 +89,7 @@ const HALL_B = {
 export default {
   id: 'etugen',
   name: 'Etugen Hub & Coffee',
-  cafes: { ids: [], names: ['Etugen Hub & Coffee', 'Etugen Hub', 'Etugen Coffee', 'Этүгэн'] },
+  cafes: { ids: [], names: ['Etugen Hub & Coffee', 'Etugen Student Hub', 'Etugen Hub', 'Etugen Coffee', 'Этүгэн'] },
   // Табгүй газар (жагсаалт, admin засварлагч) эхний заал буюу А заал зурагдана.
   layout: HALL_A,
   plans: [
