@@ -1,6 +1,7 @@
 import { Component, html, raw } from '../../../framework/index.js';
 import { platform } from '../../services/platform.js';
 import { formatMNT } from '../../services/customer-rules.js';
+import { menuPlaceholder } from './menu-view.js';
 
 const groups = [['products', 'Бүтээгдэхүүн'], ['categories', 'Ангилал'], ['variants', 'Сонголт'], ['promotions', 'Урамшуулал']];
 const label = key => groups.find(g => g[0] === key)[1];
@@ -168,7 +169,7 @@ export class OwnerMenu extends Component {
     const category = id => lookup.categories?.find(c => c.id === id)?.name;
     return html`<ul class="om-grid" aria-label="${label('products')}">${rows.map(row => html`<li class="om-card ${row.archived ? 'is-archived' : ''}" data-key="om-card-${row.id}">
       ${row.image_ref ? html`<img src="/api/v1${itemPath(this.props.cafeId, 'products', row.id)}/image?v=${row.version}" alt="${row.name}" width="240" height="160" loading="lazy" decoding="async">`
-        : html`<span class="om-noimg" aria-hidden="true">☕</span>`}
+        : html`<span class="om-noimg" data-example><img src="${menuPlaceholder(category(row.category_id), row.name)}" alt="" width="240" height="160" loading="lazy" decoding="async"></span>`}
       <div class="om-card-body">
         <strong>${row.name}</strong>
         <span class="om-price">${row.discounted_price != null ? html`<s>${formatMNT(row.base_price)}</s> ${formatMNT(row.discounted_price)}` : formatMNT(row.base_price)}</span>

@@ -22,6 +22,7 @@ import { MAP_CONFIG } from '../../map-config.js';
 import { wifiSVG } from '../../components/atmosphere.js';
 import { toast } from '../../components/feedback.js';
 import { loadMenuSummaries, menuPhoto } from '../menu/menu-summary.js';
+import { cafeImage, loadCafeImages } from '../../services/cafe-images.js';
 import { relative, soundLevel, soundIcon, soundDbText, SOUND_WORDS, SOUND_DB } from './compare.js';
 import { platform } from '../../services/platform.js';
 
@@ -72,8 +73,9 @@ export function nearbyHTML() {
 
 // The photo above each card: a real menu photo from the café when it has one, otherwise
 // example art that is clearly labelled as an example.
+// Order: the owner's cover or gallery photo, a real menu photo, then the labelled example photograph.
 function photoHTML(cafe, metres) {
-  const real = menuPhoto(cafe.id);
+  const real = cafeImage(cafe.id) || menuPhoto(cafe.id);
   const art = 'js/features/home/' + EXAMPLE_ART[hash(cafe.id) % EXAMPLE_ART.length];
   return `<figure class="cc-photo">
       <img src="${real || art}" alt="" loading="lazy" decoding="async"${real ? ` data-fallback="${art}"` : ''}>
@@ -154,7 +156,7 @@ export function mountNearby(section, { cafes, cardHTML, filter = () => true }) {
   markersChanged.observe(mapHost, { childList: true, subtree: true });
 
   // Real photos come from the cafés' menus; the cards update when they arrive.
-  const loadPhotos = () => loadMenuSummaries(nearest.map(({ cafe }) => cafe), { signal }).then(() => { if (!signal.aborted) render(); });
+  const loadPhotos = () => Promise.all([loadMenuSummaries(nearest.map(({ cafe }) => cafe), { signal }), loadCafeImages(nearest.map(({ cafe }) => cafe))]).then(() => { if (!signal.aborted) render(); });
 
   // The real map is loaded only when the section comes close to the screen.
   const observer = new IntersectionObserver(entries => {

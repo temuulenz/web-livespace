@@ -13,6 +13,7 @@ import { FloorPlan } from '../../simulation/floor-plan.js';
 import { LAYOUTS } from '../../simulation/layouts.js';
 import { isMultiPlan } from '../../simulation/layout-sanitize.js';
 import { planTabs } from '../cafe/plan-tabs.js';
+import { designPlans } from '../../simulation/plans.js';
 import { SETUP_STEPS, statusLabel, VIS_STATUSES } from '../../live/levels.js';
 import { sensorState } from '../../live/sensor-state.js';
 import { trustState } from '../../live/status.js';
@@ -262,7 +263,7 @@ export class OwnerPage extends Component {
           ${c.devices.some(d => !d.online) ? nextStepsHTML('device', 'Энэ хооронд зочдод «Мэдээлэл хуучирсан» гэж харагдана; хуучин тоог шинэ мэт харуулахгүй.') : ''}
         </section>
         ${c.visualization.status === 'ready' ? html`<details class="card own-vis" data-key="vis" ${open('vis')}><summary data-own-open="vis"><h2>Танхимын зураглал</h2></summary>
-            ${isMultiPlan(c.visualization.layout) ? html`<div class="own-plantabs" data-own-plantabs data-preserve data-key="plantabs-${c.id}"></div>` : ''}
+            ${isMultiPlan(c.visualization.layout) || designPlans(c) ? html`<div class="own-plantabs" data-own-plantabs data-preserve data-key="plantabs-${c.id}"></div>` : ''}
             <div class="plan-wrap own-plan" data-own-plan data-preserve data-key="plan-${c.id}"></div>
             <p class="muted own-note">${layoutName ? `«${layoutName}» загвар. ` : ''}Дүрслэл — сандал дээрх хүмүүс, байршил нь бодит суудлын илрүүлэлт биш.</p></details>`
           : html`<section class="card own-vis" data-key="vis"><div class="card-h"><h2>Танхимын зураглал</h2><span class="badge b-typ">${visLabel(c.visualization.status).toUpperCase()}</span></div><p class="own-msg">${c.visualization.status === 'in_progress' ? 'Таны илгээсэн зургаар кафены өөрийн зураглалыг бэлтгэж байна.' : 'Манай баг тантай холбогдсоны дараа таны зургаар кафены өөрийн хөдөлгөөнт зураглалыг бүтээнэ.'}</p></section>`}

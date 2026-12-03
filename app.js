@@ -2,6 +2,8 @@ import { $, $$, clamp, isMobile } from './js/dom.js';
 import { store } from './js/storage.js';
 import { Prefs, F, favs } from './js/state.js';
 import { bindPlanSheet } from './js/features/cafe/plan-sheet.js';
+// The café's own cover or gallery photo; the labelled example photograph otherwise.
+import { cafeImage, loadCafeImages } from './js/services/cafe-images.js';
 import { planTabs } from './js/features/cafe/plan-tabs.js';
 import { I, pinSVG, cardPin } from './js/icons.js';
 import { Snd } from './js/audio.js';
@@ -594,6 +596,7 @@ function buildCafe(c) {
    <button class="btn btn-o cd-sheet-view" data-cd-sheet-view aria-pressed="false">Хүснэгт</button>
  </dialog>` : ''}
  </div>${footer()}</div>`;
+  showCover(c);
   if ($('#publicSensorHistory')) sensorHistoryView = mount(SensorHistory, $('#publicSensorHistory'), { cafeId: c.id, source: c.live?.sensor?.dataSource || 'real', role: 'public', chart: true });
   mountCust(demo ? lazy.menuView : lazy.publicMenu, $('#cafeMenu'), { cafeId: c.id, detail: true, demo });
   if (!c.open) { tickFreshness(); return; }
@@ -626,6 +629,19 @@ function swapDetailPlan() {
   const vip = $('#vipNote'); vip.hidden = !fp.L.vip; vip.innerHTML = fp.L.vip ? `<b>★ ${escapeHTML(fp.L.vip.name || 'VIP өрөө')}</b> · ${fp.seats.filter(s => s.zone === 'vip').length} суудал · тусдаа өрөө.` : '';
   syncDetailPlan(c);
   detailSheetOff = bindPlanSheet($('.cd'), fp, () => tableHTML(c, fp.stats()));
+}
+// The cover: the owner's photo when there is one (cover → gallery), else the example photograph with
+// its «Жишээ зураглал» label. A photo that fails to load puts the example back.
+function showCover(c) {
+  const apply = () => {
+    const url = cafeImage(c.id), cover = $('.cd-cover'); if (!url || !cover || cdCafe?.id !== c.id) return;
+    const img = $('picture img', cover), label = $('.cd-art-label', cover), example = img.getAttribute('src');
+    $$('picture source', cover).forEach(s => s.remove());
+    img.onerror = () => { img.onerror = null; img.src = example; if (label) label.hidden = false; };
+    img.src = url; if (label) label.hidden = true;
+  };
+  apply();
+  loadCafeImages([c]).then(found => { if (found) apply(); });
 }
 function syncDetailPlan(c) {
   if (!fp) return;

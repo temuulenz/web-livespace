@@ -10,6 +10,8 @@ import { SS } from '../../cafes.js';
 import { trustState, wifiState } from '../../live/status.js';
 import { cafeLngLat } from '../../map-gl.js';
 import { toast } from '../../components/feedback.js';
+// The owner's cover (or first gallery) photo; the example photograph otherwise.
+import { cafeImage, loadCafeImages } from '../../services/cafe-images.js';
 
 const exampleArt = {
   near: ['cafe-dessert.webp', 'cafe-cartoon.webp', 'cafe-dessert-card.webp'],
@@ -55,14 +57,16 @@ const LEVELS = { free: 'Сул', mid: 'Дунд', full: 'Дүүрэн' };
 const KIND_LABEL = { live: 'ШУУД', test: 'ТУРШИЛТ', demo: 'ДЕМО' };
 const STORY = 5;
 const distanceText = m => m < 1000 ? `${Math.max(10, Math.round(m / 10) * 10)} м` : `${(m / 1000).toFixed(1)} км`;
-// A real uploaded café photo (https:// or this site's /…) when the record has one; otherwise the category artwork.
+// A real café photo: the owner's cover or gallery photo (services/cafe-images.js) or one in the record
+// (https:// or this site's /…); otherwise the category's example photograph, labelled «Жишээ зураг».
 const photoUrl = cafe => {
   const photo = Array.isArray(cafe?.photos) ? cafe.photos[0] : null;
-  const url = typeof photo === 'string' ? photo : photo?.url;
+  const url = (typeof photo === 'string' ? photo : photo?.url) || (cafe ? cafeImage(cafe.id) : null);
   return typeof url === 'string' && /^(https:\/\/|\/(?!\/))/.test(url) ? url : '';
 };
+// data-dis-photo: if the real photo fails to load, the example photograph takes its place.
 const photoHTML = (cafe, category) => photoUrl(cafe)
-  ? `<img src="${escapeHTML(photoUrl(cafe))}" alt="" width="1200" height="800" decoding="async">` : art(category, true);
+  ? `<img src="${escapeHTML(photoUrl(cafe))}" alt="" width="1200" height="800" decoding="async" data-dis-photo="${category.key}">` : art(category, true);
 function liveOf(cafe, staleAfterSec) {
   const trust = trustState(cafe, { staleAfterSec });
   const fresh = Boolean(cafe.open) && trust.kind in KIND_LABEL;
@@ -267,6 +271,8 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
   // Back cards (the next two cafés of the story) and the category thumbnails, rebuilt only when they change.
   function renderStack(available, rows) {
     const list = units(), index = position(list);
+    // Owner photos for the cafés on and behind the front card; render again once a photo is known.
+    loadCafeImages(list.slice(index, index + 3).map(unit => unit.cafe)).then(found => { if (found && !signal.aborted) render(); });
     const at = n => list[(index + n) % list.length];
     const firstOf = category => category === current ? rows[0]?.cafe : entryList(category)[0]?.cafe;
     const behind = list.length > 2 ? [at(2), at(1)] : list.length > 1 ? [at(1)] : [];
@@ -525,6 +531,13 @@ export function bindDiscovery(root, { cafes, matches, onSearch, onMap, onFilters
     });
   }
   const nearby = mountNearby(el('.dis-near'), { cafes, cardHTML, filter: matches });
+  // A real photo that cannot load: the labelled example photograph instead.
+  on(root, 'error', event => {
+    const img = event.target; if (!img.matches?.('img[data-dis-photo]')) return;
+    const category = find(img.dataset.disPhoto) || categories[0], front = img.closest('.dis-art');
+    img.outerHTML = art(category, true) + (front ? artworkLabel : '');
+    if (front) front.dataset.category = '';
+  }, true);
   function refresh() {
     if (current.key !== 'near' && !entryList(current).length) { current = categories[0]; pick = 0; }
     render();
