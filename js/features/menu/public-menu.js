@@ -3,7 +3,7 @@ import { I } from '../../icons.js';
 import { platform } from '../../services/platform.js';
 import { formatMNT } from '../../services/customer-rules.js';
 import { activePromotion, ratingText } from '../home/recommendations.js';
-import { menuPhoto } from './menu-view.js';
+import { menuPlaceholder } from './menu-view.js';
 
 const stockLabels = { available: 'Байгаа', sold_out: 'Дууссан', temporarily_unavailable: 'Түр байхгүй' };
 
@@ -33,7 +33,8 @@ export class PublicMenu extends Component {
     this.onCleanup(() => { ctrl.abort(); this.menuController?.abort() });
     this.base = '/cafes/' + encodeURIComponent(this.props.cafeId);
     this.loadMenu();
-    this.listen(this.el, 'error', event => { if (event.target.matches?.('[data-menu-photo]')) event.target.hidden = true }, { capture: true });
+    // A photo that cannot load leaves the example photograph behind it, labelled as an example.
+    this.listen(this.el, 'error', event => { if (event.target.matches?.('[data-menu-photo]')) { event.target.hidden = true; event.target.parentElement?.setAttribute('data-example', ''); } }, { capture: true });
     if (this.props.preview) return;
     for (const [key, path, adapt] of [
       ['inventory', '/inventory?limit=100', data => data.items],
@@ -61,11 +62,11 @@ export class PublicMenu extends Component {
     }
   }
   product(p, name) {
-    const fallback = menuPhoto({ category: name });
+    const fallback = menuPlaceholder(name, p.name);
     const photo = p.image_ref ? '/api/v1' + this.base + '/menu/products/' + encodeURIComponent(p.id) + '/image' : fallback;
     const stock = variant => this.state.inventory?.find(row => row.product_id === p.id && (row.variant_id || '') === variant)?.status;
     return html`<article class="menu-item pm-item">
-      <div class="pm-photo" style="background-image:url('${fallback.replaceAll("'", '%27')}')"><img src="${photo}" alt="" width="116" height="88" loading="lazy" decoding="async" data-menu-photo></div>
+      <div class="pm-photo" ${raw(p.image_ref ? '' : 'data-example')} style="background-image:url('${fallback.replaceAll("'", '%27')}')"><img src="${photo}" alt="" width="116" height="88" loading="lazy" decoding="async" data-menu-photo></div>
       <div class="menu-txt"><strong>${p.name}</strong>${p.featured ? html`<span class="tagp2">Онцлох</span>` : ''}
         <span class="menu-price">${formatMNT(p.discounted_price ?? p.base_price)}</span>
         ${stockLabels[stock('')] ? html`<small>${stockLabels[stock('')]}</small>` : ''}
